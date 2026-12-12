@@ -143,7 +143,10 @@ def simulate(cfg: SimConfig) -> SimulationResult:
         comp_allowed = cfg.compressor_enabled and (not valve_open or cfg.run_compressor_during_fire)
         if comp_allowed and P >= cfg.P_cutoff * (1 - 1e-9):
             comp_latched_off = True        # pressure switch already open at start
-        comp_on =comp_allowed and not comp_latched_off and P < cfg.P_cutoff * (1 - 1e-9)
+        sustain = cfg.run_compressor_during_fire and valve_open
+        if comp_latched_off and sustain and P < 0.95 * cfg.P_cutoff:
+            comp_latched_off = False       # sustain mode: pressure switch re-arms during firing
+        comp_on = comp_allowed and not comp_latched_off and P < cfg.P_cutoff * (1 - 1e-9)
 
         # Events (each a function crossing zero)
         evs = []
@@ -157,8 +160,8 @@ def simulate(cfg: SimConfig) -> SimulationResult:
         ev_empty.terminal, ev_empty.direction = True, -1
         if comp_on:
             evs.append(ev_cutoff)
-        if comp_allowed and comp_latched_off:
-            evs.append(ev_reset)
+        if comp_allowed and comp_latched_off and sustain:
+            evs.append(ev_reset)   # only re-arm in sustain mode, not during a plain hold
         if ves.burst_check:
             evs.append(ev_yield)
         if valve_open and cfg.stop_when_depleted and not comp_on:
@@ -181,7 +184,10 @@ def simulate(cfg: SimConfig) -> SimulationResult:
             names = [e.__name__ for e in fired]
             if "ev_cutoff" in names:
                 comp_latched_off = True
-                events_log.append((t, "Pressure switch: compressor OFF at %.1f bar" % (P_of(y) / 1e5)))
+                msg = ("Pressure switch open: compressor OFF at %.1f bar"
+                       if (cfg.run_compressor_during_fire and cfg.t_fire is not None and t >= cfg.t_fire)
+                       else "Charge complete: compressor OFF, fill valve closed at %.1f bar")
+                events_log.append((t, msg % (P_of(y) / 1e5)))
             if "ev_reset" in names:
                 comp_latched_off = False
                 events_log.append((t, "Pressure switch reset: compressor ON at %.1f bar" % (P_of(y) / 1e5)))
@@ -324,6 +330,13 @@ def _warnings(r, cfg):
         w.append("Gas temperature fell to %.0f K - risk of seal embrittlement/condensation." % s["T_min"])
     if not cfg.vessel.thin_wall_ok:
         w.append("r/t = %.1f < 10: thin-wall stress theory is no longer accurate." % (cfg.vessel.r / cfg.vessel.t))
-    if any(reg == "shock_in_nozzle" for reg in r["regime"]):
-        w.append("A normal shock entered the nozzle during the burn (large thrust loss).")
+    t, F, reg = r["t"], r["thrust"], r["regime"]
+    if len(t) > 1 and any(x == "shock_in_nozzle" for x in reg):
+        shock_F = np.where(np.array([x == "shock_in_nozzle" for x in reg]), F, 0.0)
+        I_shock = np.trapezoid(shock_F, t)
+        I_total = max(np.trapezoid(F, t), 1e-9)
+        frac = I_shock / I_total
+        if frac > 0.02:
+            w.append("A normal shock sat in the nozzle for %.0f %% of the delivered impulse "
+                     "(overexpanded operation, reduced thrust)." % (100 * frac))
     return w
