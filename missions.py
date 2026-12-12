@@ -67,6 +67,7 @@ def _setup_hotfire(c: SimConfig):
     c.gas = "Nitrogen (N2)"
     c.compressor_enabled = False
     c.T_init = 293.15
+    c.P_init = 150e5          # pre-charged vessel; raise toward 200 bar to clear the impulse target
     c.t_fire, c.t_end = 0.0, 300.0
     c.altitude = 0.0
     c.vessel.material, c.vessel.r, c.vessel.L = "Aluminum 6061-T6", 0.06, 0.40
@@ -166,6 +167,7 @@ def _grade_sustain(r, c):
 def _setup_light(c: SimConfig):
     c.gas = "Nitrogen (N2)"
     c.compressor_enabled = False
+    c.P_init = 200e5          # pre-charged vessel; tune pressure and geometry for the lightest design
     c.t_fire, c.t_end = 0.0, 300.0
     c.altitude = 0.0
 
