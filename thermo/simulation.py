@@ -208,7 +208,7 @@ def _postprocess(cfg, gas, segments, events_log, status, y0, mw_cw):
                             "Q_wall", "SF", "hoop", "phase", "M_in", "M_out", "H_in",
                             "H_out", "Q_wall_cum", "Q_amb_cum", "W_comp", "Q_cool", "I_tot", "U"]}
     for sol, comp_on, valve_open, ta, tb in segments:
-        n = max(int(cfg.n_points * (tb - ta) / max(t_total, 1e-9)), 25)
+        n = max(int(cfg.n_points * (tb - ta) / max(t_total, 1e-9)), 300 if valve_open else 25)  # dense output during firing
         ts = np.linspace(ta, tb, n)
         Y = sol.sol(ts)
         for j, tj in enumerate(ts):
