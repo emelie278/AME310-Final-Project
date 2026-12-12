@@ -26,10 +26,33 @@ from missions import MISSIONS, MISSION_BY_KEY, evaluate
 import validation
 import viz
 
-st.set_page_config(page_title="Rocket Test Stand | Thermo Virtual Lab", page_icon="🚀", layout="wide")
+st.set_page_config(page_title="Test Stand | Thermodynamic Simulator", layout="wide")
 
-PAGES = ["🏠 Main Menu", "🧪 Free Play", "🎯 Mission Mode", "⚖️ Comparison Mode",
-         "✅ Validation Lab", "📘 Theory & Assumptions"]
+# Engineering-console styling. The base colours come from .streamlit/config.toml;
+# this CSS repeats the black background so the look holds even without that file.
+st.markdown("""
+<style>
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] { background-color: #000000; color: #e6e9ee; }
+[data-testid="stSidebar"] { background-color: #07090c; border-right: 1px solid #1c2128; }
+h1 { font-size: 1.5rem !important; letter-spacing: .10em; text-transform: uppercase; }
+h2, h3 { letter-spacing: .06em; text-transform: uppercase; }
+h3 { font-size: 1.0rem !important; color: #c9d1db !important; border-bottom: 1px solid #1c2128; padding-bottom: .3rem; }
+[data-testid="stMetric"] { background: #0b0d10; border: 1px solid #1c2128; border-radius: 3px; padding: 8px 12px; }
+[data-testid="stMetricValue"] { font-family: Menlo, Consolas, "Courier New", monospace; font-size: 1.15rem !important; }
+[data-testid="stMetricLabel"] p { text-transform: uppercase; font-size: .7rem !important; letter-spacing: .06em; color: #8b95a3; }
+.stButton > button, .stDownloadButton > button { border-radius: 3px; }
+.eng-sub { font-family: Menlo, Consolas, monospace; color: #8b95a3; font-size: .8rem; letter-spacing: .08em; margin-bottom: 1rem; }
+</style>
+""", unsafe_allow_html=True)
+
+
+def page_header(title, subtitle):
+    st.title(title)
+    st.markdown(f'<div class="eng-sub">{subtitle}</div>', unsafe_allow_html=True)
+
+
+PAGES = ["Overview", "Free play", "Mission mode", "Comparison mode",
+         "Validation lab", "Theory and assumptions"]
 if "page" not in st.session_state:
     st.session_state.page = PAGES[0]
 if "mission_log" not in st.session_state:
@@ -143,7 +166,7 @@ def performance_panel(res):
     s = res["summary"]
     c = st.columns(6)
     c[0].metric("Peak pressure", f"{s['P_max_bar']:.1f} bar")
-    c[1].metric("Min. safety factor", f"{s['SF_min']:.2f}")
+    c[1].metric("Min. safety factor", "inf" if not np.isfinite(s["SF_min"]) or s["SF_min"] > 999 else f"{s['SF_min']:.2f}")
     c[2].metric("Total impulse", f"{s['total_impulse']:.0f} N·s")
     c[3].metric("Average Isp", f"{s['avg_Isp']:.1f} s")
     c[4].metric("Compressor work", f"{s['comp_work_kJ']:.1f} kJ")
@@ -156,11 +179,11 @@ def performance_panel(res):
     c[4].metric("Mass balance error", f"{res['validation']['mass_residual_rel']:.1e}")
     c[5].metric("Energy balance error", f"{res['validation']['energy_residual_rel']:.1e}")
     if res["status"] == "VESSEL YIELDED":
-        st.error("💥 " + res["warnings"][0])
+        st.error("VESSEL FAILURE: " + res["warnings"][0])
     for w in res["warnings"][(1 if res["status"] == "VESSEL YIELDED" else 0):]:
-        st.warning("⚠️ " + w)
+        st.warning("WARNING: " + w)
     if not res["warnings"]:
-        st.success("✅ All operating limits respected.")
+        st.success("All operating limits respected.")
     if res["events"]:
         with st.expander("Event log"):
             for t, msg in res["events"]:
@@ -181,9 +204,9 @@ def playback(res, key):
     P_max = max(res["P"].max(), res["config"].P_cutoff)
     F_max = max(res["thrust"].max(), 1.0)
     c1, c2, c3, c4 = st.columns([1, 1, 1, 5])
-    play = c1.button("▶ Play", key=f"{key}_play")
-    c2.button("⏸ Pause", key=f"{key}_pause")
-    if c3.button("⏮ Reset", key=f"{key}_reset"):
+    play = c1.button("Play", key=f"{key}_play")
+    c2.button("Pause", key=f"{key}_pause")
+    if c3.button("Reset", key=f"{key}_reset"):
         st.session_state[sk] = 0
     speed = c4.select_slider("Playback speed", [1, 2, 5, 10, 20], value=5, key=f"{key}_speed")
     holder = st.empty()
@@ -192,30 +215,62 @@ def playback(res, key):
         step = speed * max(1, n // 300)
         for i in list(range(start, n, step)) + [n - 1]:
             with holder:
-                components.html(viz.system_svg(viz.state_at(res, i), res["config"], P_max, F_max), height=320)
+                components.html(viz.system_svg(viz.state_at(res, i), res["config"], P_max, F_max), height=310)
             st.session_state[sk] = i
             time.sleep(0.04)
     idx = st.slider("Time index", 0, n - 1, key=sk)
-    st.caption(f"Showing t = {res['t'][idx]:.2f} s of {res['t'][-1]:.1f} s")
+    st.caption(f"t = {res['t'][idx]:.2f} s of {res['t'][-1]:.1f} s   |   phase {res['phase'][idx]}")
     with holder:
-        components.html(viz.system_svg(viz.state_at(res, idx), res["config"], P_max, F_max), height=320)
+        components.html(viz.system_svg(viz.state_at(res, idx), res["config"], P_max, F_max), height=310)
+
+
+def chart_grid(figs, key, ncols=2):
+    """Lay separate charts out in rows of ncols columns (no shared subplot grid)."""
+    for i in range(0, len(figs), ncols):
+        cols = st.columns(ncols)
+        for j, fig in enumerate(figs[i:i + ncols]):
+            with cols[j]:
+                st.plotly_chart(fig, key=f"{key}_{i + j}")
+
+
+def results_charts(results: dict, key, T_limit=None):
+    """Result charts in tabs; firing and charging are shown on their own time axes."""
+    any_fire = any(viz.has_fire(r) for r in results.values())
+    any_charge = any(viz.has_charge(r) for r in results.values())
+    single = len(results) == 1
+    names = (["Firing"] if any_fire else []) + (["Charging"] if any_charge else []) + \
+            ["Full timeline", "Process path (T-s, P-v)"] + \
+            (["Nozzle regime"] if any_fire and single else []) + (["Energy balance"] if single else [])
+    tabs = dict(zip(names, st.tabs(names)))
+    if "Firing" in tabs:
+        with tabs["Firing"]:
+            st.caption("Time is measured from the instant the main valve opens.")
+            chart_grid(viz.firing_figures(results), f"{key}_fire")
+    if "Charging" in tabs:
+        with tabs["Charging"]:
+            chart_grid(viz.charging_figures(results, T_limit), f"{key}_charge")
+    with tabs["Full timeline"]:
+        st.caption("Whole test on one time axis; the dotted line marks the main valve opening.")
+        chart_grid(viz.timeline_figures(results), f"{key}_tl")
+    with tabs["Process path (T-s, P-v)"]:
+        chart_grid(viz.process_figures(results), f"{key}_pp")
+    if "Nozzle regime" in tabs:
+        with tabs["Nozzle regime"]:
+            st.plotly_chart(viz.regime_strip(list(results.values())[0]), key=f"{key}_reg")
+            st.caption("Regimes are found by comparing ambient pressure with the three critical exit "
+                       "pressures of the nozzle (subsonic-choked, normal shock at exit, design).")
+    if "Energy balance" in tabs:
+        with tabs["Energy balance"]:
+            st.plotly_chart(viz.energy_figure(list(results.values())[0]), key=f"{key}_en")
 
 
 def results_block(res, key, label="Run"):
+    st.subheader("Schematic playback")
     playback(res, key)
-    st.subheader("Performance feedback")
+    st.subheader("Performance")
     performance_panel(res)
-    t1, t2, t3, t4 = st.tabs(["Time histories", "Nozzle regime", "Process path (T-s, P-v)", "Energy balance"])
-    with t1:
-        st.plotly_chart(viz.history_figure({label: res}), key=f"{key}_hist")
-    with t2:
-        st.plotly_chart(viz.regime_strip(res), key=f"{key}_reg")
-        st.caption("Regimes are found by comparing ambient pressure with the three critical exit "
-                   "pressures of the nozzle (subsonic-choked, normal shock at exit, design).")
-    with t3:
-        st.plotly_chart(viz.ts_figure({label: res}), key=f"{key}_ts")
-    with t4:
-        st.plotly_chart(viz.energy_figure(res), key=f"{key}_en")
+    st.subheader("Data")
+    results_charts({label: res}, key, T_limit=res["config"].compressor.T_limit)
     df = pd.DataFrame({k: res[k] for k in ["t", "P", "T", "Tw", "m", "mdot_in", "mdot_out", "thrust",
                                            "Isp", "SF", "comp_power"]})
     df["phase"], df["regime"] = res["phase"], res["regime"]
@@ -225,14 +280,14 @@ def results_block(res, key, label="Run"):
 
 # =============================================================== pages
 def page_home():
-    st.title("🚀 Pressure-Fed Rocket Test Stand")
-    st.markdown("#### An interactive thermodynamics virtual laboratory - AME 310 Final Project")
+    page_header("Pressure-fed rocket test stand",
+                "THERMODYNAMIC SIMULATOR  //  AME 310 ENGINEERING THERMODYNAMICS I  //  PART F: SSSF + TRANSIENT")
     st.markdown(
-        "Operate a cold-gas rocket test stand built from three thermodynamic devices:\n\n"
-        "1. **Multistage compressor** (steady-state, steady-flow) charges the run tank from the atmosphere.\n"
-        "2. **Pressure vessel** (transient control volume) stores the gas; its mass, pressure and temperature "
+        "A cold-gas rocket test stand built from three thermodynamic devices:\n\n"
+        "1. **C-101 multistage compressor** (steady-state, steady-flow) charges the run tank from the atmosphere.\n"
+        "2. **V-101 run tank** (transient control volume) stores the gas; its mass, pressure and temperature "
         "change with time, and its wall stress is monitored against the material yield strength.\n"
-        "3. **Converging-diverging nozzle** (steady-state, steady-flow) expands the gas to produce thrust, "
+        "3. **N-101 converging-diverging nozzle** (steady-state, steady-flow) expands the gas to produce thrust, "
         "switching between subsonic, shock-in-nozzle, over-, ideally- and under-expanded operation.\n")
     demo = SimConfig(P_init=101_325.0, P_cutoff=150e5, t_fire=200.0, t_end=400.0)
     demo.compressor.stages, demo.compressor.intercool, demo.compressor.aftercool = 4, True, True
@@ -240,21 +295,21 @@ def page_home():
     res = cached_run(demo)
     i = int(np.argmax(res["thrust"]))
     components.html(viz.system_svg(viz.state_at(res, i), demo, res["P"].max(), res["thrust"].max()),
-                    height=320)
-    st.markdown("### Choose a module")
+                    height=310)
+    st.subheader("Modules")
     cols = st.columns(3)
     blurbs = [
-        ("🧪 Free Play", "Change any operating condition and run unlimited experiments."),
-        ("🎯 Mission Mode", "Five engineering challenges graded on real performance criteria."),
-        ("⚖️ Comparison Mode", "Run two cases side by side and compare every property."),
-        ("✅ Validation Lab", "Check the model against exact solutions and conservation laws."),
-        ("📘 Theory & Assumptions", "Governing equations, assumptions and numerical methods."),
+        ("Free play", "Change any operating condition and run unlimited experiments."),
+        ("Mission mode", "Five engineering challenges graded on real performance criteria."),
+        ("Comparison mode", "Run two cases side by side and compare every property."),
+        ("Validation lab", "Check the model against exact solutions and conservation laws."),
+        ("Theory and assumptions", "Governing equations, assumptions and numerical methods."),
     ]
     for j, (pg, text) in enumerate(blurbs):
         with cols[j % 3]:
-            st.markdown(f"**{pg}**  \n{text}")
+            st.markdown(f"**{pg.upper()}**  \n{text}")
             if st.button("Open", key=f"open_{j}"):
-                st.session_state.page = [p for p in PAGES if p.endswith(pg.split(' ', 1)[1])][0]
+                st.session_state.page = pg
                 st.rerun()
 
 
@@ -268,7 +323,7 @@ def cached_run(cfg):
 
 
 def page_free_play():
-    st.title("🧪 Free Play")
+    page_header("Free play", "UNRESTRICTED OPERATION  //  CHANGES TAKE EFFECT WHEN YOU RUN")
     st.caption("No restrictions - build any test sequence. Changes take effect when you press Run.")
     if "fp_cfg" not in st.session_state:
         cfg = SimConfig(P_init=101_325.0, P_cutoff=150e5, t_fire=200.0, t_end=400.0)
@@ -276,7 +331,7 @@ def page_free_play():
         cfg.compressor.mdot = 0.006
         st.session_state.fp_cfg = cfg
     cfg = build_controls(copy.deepcopy(st.session_state.fp_cfg), "fp")
-    if st.button("🔥 Run simulation", type="primary", key="fp_run"):
+    if st.button("Run simulation", type="primary", key="fp_run"):
         with st.spinner("Integrating mass and energy equations..."):
             st.session_state.fp_res = simulate(cfg)
             st.session_state.fp_cfg = cfg
@@ -294,7 +349,7 @@ def page_free_play():
 
 
 def page_missions():
-    st.title("🎯 Mission Mode")
+    page_header("Mission mode", "ENGINEERING CHALLENGES  //  SCORED AGAINST THERMODYNAMIC LIMITS")
     titles = [m.title for m in MISSIONS]
     sel = st.selectbox("Select a mission", titles, key="mission_sel")
     m = MISSIONS[titles.index(sel)]
@@ -305,7 +360,7 @@ def page_missions():
     m.setup(base)
     st.caption("Greyed-out controls are fixed by the mission.")
     cfg = build_controls(base, "ms_" + m.key, allowed=m.controls, show_schedule=False)
-    if st.button("🚀 Attempt mission", type="primary", key=f"run_{m.key}"):
+    if st.button("Run mission", type="primary", key=f"run_{m.key}"):
         with st.spinner("Running..."):
             res = simulate(cfg)
             ev = evaluate(m, res, cfg)
@@ -316,13 +371,13 @@ def page_missions():
     if f"mres_{m.key}" in st.session_state:
         res, ev = st.session_state[f"mres_{m.key}"]
         if ev["passed"]:
-            st.success(f"✅ MISSION PASSED - engineering score {100 * ev['score']:.1f} %  ({ev['score_label']})")
+            st.success(f"MISSION PASSED - engineering score {100 * ev['score']:.1f} %  ({ev['score_label']})")
         else:
-            st.error(f"❌ MISSION FAILED - performance would have scored {100 * ev['raw_score']:.1f} % "
+            st.error(f"MISSION FAILED - performance would have scored {100 * ev['raw_score']:.1f} % "
                      f"({ev['score_label']}) but at least one requirement was not met.")
-        st.table(pd.DataFrame([{"Requirement": c.label, "Achieved": f"{c.value:.3g} {c.unit}",
-                                "Target": c.target, "Result": "✅" if c.passed else "❌"}
-                               for c in ev["criteria"]]))
+        st.dataframe(pd.DataFrame([{"Requirement": c.label, "Achieved": f"{c.value:.3g} {c.unit}".strip(),
+                                    "Target": c.target, "Result": "PASS" if c.passed else "FAIL"}
+                                   for c in ev["criteria"]]), hide_index=True)
         results_block(res, f"ms_viz_{m.key}", label=m.title)
     st.subheader("Mission progress")
     st.dataframe(pd.DataFrame([{"Mission": mm.title,
@@ -332,24 +387,23 @@ def page_missions():
 
 
 def page_compare():
-    st.title("⚖️ Comparison Mode")
-    st.caption("Configure two cases and run them together. Differences are reported as B - A.")
+    page_header("Comparison mode", "TWO CONFIGURATIONS  //  IDENTICAL PHYSICS  //  DIFFERENCES REPORTED AS B - A")
     cases = {}
     cols = st.columns(2)
     for label, col, defaults in [("A", cols[0], dict(gas="Nitrogen (N2)")), ("B", cols[1], dict(gas="Helium (He)"))]:
         with col:
-            st.markdown(f"### Case {label}")
+            st.subheader(f"Case {label}")
             cfg = SimConfig(P_init=150e5, compressor_enabled=False, t_fire=0.0, t_end=300.0, **defaults)
             cases[label] = build_controls(cfg, f"cmp{label}")
     if st.button("Run both cases", type="primary", key="cmp_run"):
         st.session_state.cmp = {k: simulate(v) for k, v in cases.items()}
     if "cmp" in st.session_state:
         res = st.session_state.cmp
-        st.plotly_chart(viz.history_figure({f"Case {k}": v for k, v in res.items()}))
+        labeled = {f"Case {k}": v for k, v in res.items()}
+        st.subheader("Summary")
         metrics = [("total_impulse", "Total impulse [N s]"), ("avg_Isp", "Average Isp [s]"),
-                   ("burn_time", "Burn time [s]"), ("SF_min", "Min. safety factor"),
-                   ("comp_work_kJ", "Compressor work [kJ]")]
-        st.plotly_chart(viz.bar_compare({f"Case {k}": v["summary"] for k, v in res.items()}, metrics))
+                   ("burn_time", "Burn time [s]"), ("peak_thrust", "Peak thrust [N]")]
+        chart_grid(viz.metric_bars({k: v["summary"] for k, v in labeled.items()}, metrics), "cmp_bar", ncols=4)
         rows = []
         keys = [("P_max_bar", "Peak pressure [bar]"), ("T_min", "Min. gas T [K]"), ("T_max", "Max. gas T [K]"),
                 ("mass_charged", "Mass charged [kg]"), ("mass_expelled", "Mass expelled [kg]"),
@@ -359,11 +413,13 @@ def page_compare():
                 ("SF_min", "Min. safety factor"), ("vessel_mass", "Vessel mass [kg]")]
         for k_, name in keys:
             a, b = res["A"]["summary"][k_], res["B"]["summary"][k_]
+            ok = np.isfinite(a) and np.isfinite(b)
             rows.append({"Quantity": name, "Case A": f"{a:.4g}", "Case B": f"{b:.4g}",
-                         "B - A": f"{b - a:+.4g}",
-                         "Change": f"{100 * (b - a) / a:+.1f} %" if a not in (0,) and np.isfinite(a) else "-"})
+                         "B - A": f"{b - a:+.4g}" if ok else "-",
+                         "Change": f"{100 * (b - a) / a:+.1f} %" if ok and a != 0 else "-"})
         st.dataframe(pd.DataFrame(rows), hide_index=True)
-        st.plotly_chart(viz.ts_figure({f"Case {k}": v for k, v in res.items()}))
+        st.subheader("Data")
+        results_charts(labeled, "cmp")
 
 
 @st.cache_data(show_spinner=False)
@@ -372,8 +428,7 @@ def _validation():
 
 
 def page_validation():
-    st.title("✅ Validation Lab")
-    st.markdown("The model is checked against independent results. Every number below is recomputed live.")
+    page_header("Validation lab", "INDEPENDENT CHECKS  //  EVERY NUMBER BELOW IS RECOMPUTED LIVE")
     v = _validation()
     st.subheader("V1 - Nozzle relations vs. compressible-flow tables (k = 1.4)")
     st.dataframe(pd.DataFrame([{"Check": x["check"], "Model": f"{x['computed']:.4f}",
@@ -385,13 +440,10 @@ def page_validation():
                  hide_index=True)
     st.subheader("V3 - Adiabatic blowdown vs. exact solution")
     st.latex(r"\frac{P}{P_0}=\left[1+\frac{k-1}{2}\,\frac{\Gamma A^{*}\sqrt{RT_0}}{V}\,t\right]^{-\frac{2k}{k-1}}")
-    import plotly.graph_objects as go
     b = v["blowdown"]
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=b["t"], y=b["P_exact"] / 1e5, name="Exact", line=dict(width=6, color="#bbb")))
-    fig.add_trace(go.Scatter(x=b["t"], y=b["P_num"] / 1e5, name="Simulator", line=dict(dash="dash", color="#2a6fdb")))
-    fig.update_layout(height=320, xaxis_title="t [s]", yaxis_title="P [bar]", template="plotly_white")
-    st.plotly_chart(fig)
+    st.plotly_chart(viz.simple_line([(b["t"], b["P_exact"] / 1e5, "Exact", viz.MUTED, None),
+                                     (b["t"], b["P_num"] / 1e5, "Simulator", viz.CYAN, "dash")],
+                                    "Tank pressure, adiabatic choked blowdown", "t [s]", "P [bar]"), key="val_bd")
     st.write(f"Maximum relative error while choked: N₂ **{b['max_rel_error']:.1e}**, "
              f"He **{v['blowdown_He']['max_rel_error']:.1e}**")
     st.subheader("V4 - Adiabatic filling vs. exact solution")
@@ -409,7 +461,7 @@ def page_validation():
 
 
 def page_theory():
-    st.title("📘 Theory & Assumptions")
+    page_header("Theory and assumptions", "GOVERNING EQUATIONS  //  MODELING ASSUMPTIONS  //  NUMERICAL METHODS")
     st.subheader("Governing equations")
     st.markdown("**Pressure vessel - transient control volume**")
     st.latex(r"\frac{dm_{cv}}{dt}=\dot m_{in}-\dot m_{out}")
@@ -452,13 +504,13 @@ def page_theory():
 
 # =============================================================== router
 with st.sidebar:
-    st.markdown("## 🚀 Test Stand")
+    st.markdown("**TEST STAND // SIMULATOR**")
     choice = st.radio("Navigate", PAGES, index=PAGES.index(st.session_state.page))
     if choice != st.session_state.page:
         st.session_state.page = choice
         st.rerun()
     st.markdown("---")
-    st.caption("Compressor (SSSF) → Pressure vessel (transient) → C-D nozzle (SSSF)")
+    st.caption("C-101 compressor (SSSF) → V-101 run tank (transient) → N-101 C-D nozzle (SSSF)")
     st.caption("AME 310 · Engineering Thermodynamics I")
 
 {
