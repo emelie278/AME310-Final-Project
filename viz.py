@@ -55,7 +55,22 @@ def _layout(fig, title, xtitle, ytitle, height=290, legend=True):
     return fig
 
 
+MAX_PTS = 450
+
+
+def _thin(x, y):
+    """Decimate long series for display (keeps first/last points and the peak)."""
+    x, y = np.asarray(x), np.asarray(y)
+    n = len(x)
+    if n <= MAX_PTS:
+        return x, y
+    idx = np.unique(np.concatenate([np.linspace(0, n - 1, MAX_PTS).astype(int),
+                                    [int(np.nanargmax(np.where(np.isfinite(y), y, -np.inf)))] if np.isfinite(y).any() else []]).astype(int))
+    return x[idx], y[idx]
+
+
 def _line(fig, x, y, name, color, dash=None, width=2):
+    x, y = _thin(x, y)
     fig.add_trace(go.Scatter(x=x, y=y, name=name, mode="lines",
                              line=dict(color=color, width=width, dash=dash)))
 

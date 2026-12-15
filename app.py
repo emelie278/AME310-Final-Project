@@ -310,55 +310,60 @@ def results_charts(results: dict, key, T_limit=None):
     names = (["Firing"] if any_fire else []) + (["Charging"] if any_charge else []) + \
             ["Full timeline", "Process path (T-s, P-v)"] + \
             (["Nozzle regime"] if any_fire and single else []) + (["Energy balance"] if single else [])
-    tabs = dict(zip(names, st.tabs(names)))
-    if "Firing" in tabs:
-        with tabs["Firing"]:
-            st.caption("Time is measured from the instant the main valve opens.")
-            chart_grid(viz.firing_figures(results), f"{key}_fire")
-    if "Charging" in tabs:
-        with tabs["Charging"]:
-            chart_grid(viz.charging_figures(results, T_limit), f"{key}_charge")
-    with tabs["Full timeline"]:
+    # only the selected group of charts is built and sent to the browser
+    sel = st.segmented_control("Charts", names, default=names[0], key=f"{key}_chartsel")
+    if sel == "Firing":
+        st.caption("Time is measured from the instant the main valve opens.")
+        chart_grid(viz.firing_figures(results), f"{key}_fire")
+    elif sel == "Charging":
+        chart_grid(viz.charging_figures(results, T_limit), f"{key}_charge")
+    elif sel == "Full timeline":
         st.caption("Whole test on one time axis; the dotted line marks the main valve opening.")
         chart_grid(viz.timeline_figures(results), f"{key}_tl")
-    with tabs["Process path (T-s, P-v)"]:
+    elif sel == "Process path (T-s, P-v)":
         chart_grid(viz.process_figures(results), f"{key}_pp")
-    if "Nozzle regime" in tabs:
-        with tabs["Nozzle regime"]:
-            st.plotly_chart(viz.regime_strip(list(results.values())[0]), key=f"{key}_reg")
-            st.caption("Regimes are found by comparing ambient pressure with the three critical exit "
-                       "pressures of the nozzle (subsonic-choked, normal shock at exit, design).")
-    if "Energy balance" in tabs:
-        with tabs["Energy balance"]:
-            st.plotly_chart(viz.energy_figure(list(results.values())[0]), key=f"{key}_en")
+    elif sel == "Nozzle regime":
+        st.plotly_chart(viz.regime_strip(list(results.values())[0]), key=f"{key}_reg")
+        st.caption("Regimes are found by comparing ambient pressure with the three critical exit "
+                   "pressures of the nozzle (subsonic-choked, normal shock at exit, design).")
+    elif sel == "Energy balance":
+        st.plotly_chart(viz.energy_figure(list(results.values())[0]), key=f"{key}_en")
 
 
-def hardware_3d(res, key, idx=None):
-    """3D views of the hardware at one instant of the run."""
+def _instant(res, key, label="Instant shown"):
     n = len(res["t"])
-    sk = f"{key}_3didx"
-    if idx is None:
-        default = int(np.argmax(res["thrust"])) if res["thrust"].max() > 0 else n - 1
-        idx = st.slider("Instant shown in 3D", 0, n - 1, default, key=sk,
-                        help="Drag to see the hardware at any point of the test.")
+    default = int(np.argmax(res["thrust"])) if res["thrust"].max() > 0 else n - 1
+    idx = st.slider(label, 0, n - 1, default, key=f"{key}_3didx",
+                    help="Drag to see the hardware at any point of the test.")
     state = viz.state_at(res, idx)
     state["thrust_frac"] = state["thrust"] / max(res["thrust"].max(), 1e-9)
-    cfg = res["config"]
+    return state
+
+
+@st.fragment
+def hardware_3d(res, key):
+    """Photorealistic 3D stand at one instant. A fragment: moving the slider reruns only this block."""
+    state = _instant(res, key)
     st.caption(f"t = {state['t']:.2f} s  |  {state['phase']}  |  drag to rotate, scroll to zoom, right-drag to pan. "
                "Use the buttons for close-ups and the tank cutaway.")
-    embed_html(viz_three.scene_html(cfg, state, height=560, P_max=float(res["P"].max())), 570)
-    st.markdown("**Engineering views**: flow and stress fields")
-    c1, c2 = st.columns(2)
-    with c1:
-        mode = st.radio("Tank colouring", ["appearance", "stress"], horizontal=True, key=f"{key}_tcm",
-                        format_func=lambda x: {"appearance": "Material", "stress": "Stress / allowable"}[x])
-        st.plotly_chart(viz3d.tank_figure(cfg, max(state["P"] - cfg.Pa, 0), mode, height=400), key=f"{key}_tank")
-    with c2:
+    embed_html(viz_three.scene_html(res["config"], state, height=540, P_max=float(res["P"].max())), 550)
+
+
+@st.fragment
+def engineering_views(res, key):
+    """Plotly cutaways (Mach field, stress); only one is drawn at a time."""
+    state = _instant(res, key + "_ev")
+    cfg = res["config"]
+    view = st.segmented_control("Engineering view", ["Nozzle Mach field", "Tank layers", "Tank stress"],
+                                default="Nozzle Mach field", key=f"{key}_evsel")
+    if view == "Nozzle Mach field":
         nz = nozzle_performance(res["gas"], state["P"], state["T"], cfg.Pa, cfg.nozzle.d_throat, cfg.nozzle.eps,
                                 cfg.nozzle.Cd) if state["phase"] == "FIRE" else None
-        st.write("")
-        st.write("")
-        st.plotly_chart(viz3d.nozzle_figure(cfg, state, res["gas"], nz, height=400), key=f"{key}_noz")
+        st.plotly_chart(viz3d.nozzle_figure(cfg, state, res["gas"], nz, height=440), key=f"{key}_noz")
+    elif view in ("Tank layers", "Tank stress"):
+        st.plotly_chart(viz3d.tank_figure(cfg, max(state["P"] - cfg.Pa, 0),
+                                          "stress" if view == "Tank stress" else "appearance", height=440),
+                        key=f"{key}_tank")
 
 
 def tutor_panel(res, key):
@@ -394,28 +399,40 @@ def report_panel(res, key, mission=None):
         st.download_button(f"Download {tid}.pdf", pdf, f"{tid}.pdf", "application/pdf", key=f"{key}_repdl")
 
 
+RESULT_VIEWS = ["Live telemetry", "3D test stand", "Engineering views", "Charts", "Process schematic",
+                "Engineering tutor", "Test report"]
+
+
 def results_block(res, key, label="Run", sensor_faults=None, mission=None, show_3d=True):
-    st.subheader("Live telemetry")
-    embed_html(telemetry.console_html(res, sensor_faults), 660)
-    if show_3d:
-        st.subheader("Test stand hardware (3D)")
-        hardware_3d(res, key)
     st.subheader("Performance")
     performance_panel(res)
-    t_names = ["Data", "Process schematic", "Engineering tutor", "Test report"]
-    tabs = st.tabs(t_names)
-    with tabs[0]:
+    _results_views(res, key, label, sensor_faults, mission, show_3d)
+
+
+@st.fragment
+def _results_views(res, key, label, sensor_faults, mission, show_3d):
+    """Only the selected view is built and sent to the browser, and switching views reruns
+    only this fragment instead of the whole page."""
+    views = [v for v in RESULT_VIEWS if show_3d or v not in ("3D test stand", "Engineering views")]
+    view = st.segmented_control("Show", views, default=views[0], key=f"{key}_view")
+    if view == "Live telemetry":
+        embed_html(telemetry.console_html(res, sensor_faults), 660)
+    elif view == "3D test stand":
+        hardware_3d(res, key)
+    elif view == "Engineering views":
+        engineering_views(res, key)
+    elif view == "Charts":
         results_charts({label: res}, key, T_limit=res["config"].compressor.T_limit)
         df = pd.DataFrame({k: res[k] for k in ["t", "P", "T", "Tw", "m", "mdot_in", "mdot_out", "thrust",
                                                "Isp", "SF", "comp_power"]})
         df["phase"], df["regime"] = res["phase"], res["regime"]
         st.download_button("Download time history (CSV)", df.to_csv(index=False), f"{key}_run.csv",
                            key=f"{key}_dl")
-    with tabs[1]:
+    elif view == "Process schematic":
         playback(res, key)
-    with tabs[2]:
+    elif view == "Engineering tutor":
         tutor_panel(res, key)
-    with tabs[3]:
+    elif view == "Test report":
         report_panel(res, key, mission)
 
 
@@ -716,6 +733,8 @@ def page_hardware():
     res = cached_run(cfg)
     st.subheader("Assembly")
     hardware_3d(res, "hx")
+    st.subheader("Engineering views")
+    engineering_views(res, "hx")
     st.subheader("Component data sheet")
     v = cfg.vessel
     rows = [

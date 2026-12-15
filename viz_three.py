@@ -87,13 +87,14 @@ import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {CSS2DRenderer, CSS2DObject} from 'three/addons/renderers/CSS2DRenderer.js';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 const D = __DATA__;
 const wrap = document.getElementById('wrap');
 const W = () => wrap.clientWidth, H = () => wrap.clientHeight;
 
 // ------------------------------------------------------------------ renderer
 const renderer = new THREE.WebGLRenderer({antialias:true});
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(W(), H());
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -121,7 +122,7 @@ controls.enableDamping = true; controls.dampingFactor = 0.08; controls.maxPolarA
 scene.add(new THREE.HemisphereLight(0xcfd8e3, 0x1a1d22, 0.55));
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
 sun.position.set(2.5, 4.5, 3.0); sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.01;
+sun.shadow.mapSize.set(1024, 1024); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.01;
 Object.assign(sun.shadow.camera, {left:-3, right:3, top:3, bottom:-3, near:0.5, far:15});
 scene.add(sun);
 const rim = new THREE.DirectionalLight(0x9fc5ff, 0.6); rim.position.set(-3, 2, -3); scene.add(rim);
@@ -139,8 +140,10 @@ const concrete = canvasTex(512,512,(g,w,h)=>{ noise(g,w,h,'#3a3d41',255,26000,3)
 const brushed = canvasTex(512,64,(g,w,h)=>{ g.fillStyle='#808080'; g.fillRect(0,0,w,h);
   for(let i=0;i<1400;i++){ const v=110+Math.random()*60|0; g.strokeStyle=`rgba(${v},${v},${v},.35)`; g.beginPath(); const y=Math.random()*h; g.moveTo(0,y); g.lineTo(w,y+Math.random()*2-1); g.stroke(); }}, [1,4], false);
 // carbon-fibre 2x2 twill: alternating tow blocks with fibre striations
+const _cTex = {};
 function carbonTex(angleDeg){
-  return canvasTex(512,512,(g,w,h)=>{ g.fillStyle='#0b0c0e'; g.fillRect(0,0,w,h);
+  if (_cTex[angleDeg]) return _cTex[angleDeg];
+  return _cTex[angleDeg] = canvasTex(512,512,(g,w,h)=>{ g.fillStyle='#0b0c0e'; g.fillRect(0,0,w,h);
     const n=16, s=w/n;
     for(let i=0;i<n;i++) for(let j=0;j<n;j++){
       const warp = ((i + j) >> 1) % 2 === 0;
@@ -198,7 +201,7 @@ function pipe(points, r, mat){
   // rounded bends: smooth through a Catmull-Rom with tight tension
   const pts = []; points.forEach(p=>pts.push(new THREE.Vector3(...p)));
   const cr = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.02);
-  return mesh(new THREE.TubeGeometry(cr, 200, r, 20, false), mat);
+  return mesh(new THREE.TubeGeometry(cr, 64, r, 12, false), mat);
 }
 
 // ------------------------------------------------------------------ geometry from the model
@@ -240,7 +243,7 @@ const cutPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);    // keeps z 
 const tank = new THREE.Group();
 const layers = [];
 function shell(r, mat, name){
-  const g = new THREE.LatheGeometry(tankProfile(r), 160);
+  const g = new THREE.LatheGeometry(tankProfile(r, 28), 96);
   const m = new THREE.Mesh(g, mat.clone()); m.castShadow = m.receiveShadow = true; m.name = name;
   m.material.side = THREE.DoubleSide; layers.push(m); tank.add(m); return m;
 }
@@ -316,7 +319,7 @@ const shaft = cyl(0.012, 0.09, M.polished, [xc + 0.0, 0.215, 0], 'x', 24); scene
 // intercooler coil (copper helix) and aftercooler radiator
 if (D.comp.intercool){
   const pts = []; for (let k=0;k<=240;k++){ const a = k/240*Math.PI*10; pts.push(new THREE.Vector3(xc + 0.02 + k/240*0.2, 0.2 + 0.035*Math.sin(a), -0.15 + 0.035*Math.cos(a))); }
-  scene.add(mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 600, 0.004, 10), M.copper));
+  scene.add(mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 240, 0.004, 8), M.copper));
 }
 if (D.comp.aftercool){
   const af = new THREE.Group();
@@ -386,7 +389,7 @@ for (let k=0;k<6;k++){ const a=k/6*Math.PI*2; scene.add(hexNut(0.0028, 0.004, [x
 const wallT = Math.max(0.0015, 0.25*D.nozzle.dt);
 const outerPts = nx.map((x,i)=>new THREE.Vector2(nr[i] + wallT, x));
 const innerPts = nx.slice().reverse().map((x,i)=>new THREE.Vector2(nr[nr.length-1-i], x));
-const nozGeo = new THREE.LatheGeometry(outerPts.concat(innerPts), 96);
+const nozGeo = new THREE.LatheGeometry(outerPts.concat(innerPts), 64);
 const noz = mesh(nozGeo, M.polished.clone()); noz.material.side = THREE.DoubleSide;
 noz.rotation.z = -Math.PI/2; noz.position.set(xn0, zc, 0); scene.add(noz);
 const xExit = xn0 + nx[nx.length-1], rExit = nr[nr.length-1];
@@ -445,7 +448,7 @@ const views = {
   noz: {p:[xExit + 0.07, zc + 0.05, 0.16], t:[xExit + 0.02, zc, 0]},
 };
 let goal = null;
-function setView(k){ goal = {p:new THREE.Vector3(...views[k].p), t:new THREE.Vector3(...views[k].t)};
+function setView(k){ dirty = true; goal = {p:new THREE.Vector3(...views[k].p), t:new THREE.Vector3(...views[k].t)};
   document.querySelectorAll('#ui button[data-v]').forEach(b=>b.classList.toggle('on', b.dataset.v===k)); }
 camera.position.set(...views.iso.p); controls.target.set(...views.iso.t);
 document.querySelectorAll('#ui button[data-v]').forEach(b=>b.onclick=()=>setView(b.dataset.v));
@@ -462,24 +465,62 @@ document.getElementById('cut').onclick = e => { cut = !cut; e.target.classList.t
     const c = new THREE.Vector3(0, zc, 0);
     m.material.clippingPlanes = cut ? [new THREE.Plane(n1, -n1.dot(c)), new THREE.Plane(n2, -n2.dot(c))] : [];
     m.material.clipIntersection = true; m.material.needsUpdate = true; });
-  if (cut) setView('tank'); };
+  if (cut) setView('tank'); dirty = true; };
 let showLab = true;
-document.getElementById('lab').onclick = e => { showLab = !showLab; e.target.classList.toggle('on', showLab); LABELS.forEach(l=>l.visible = showLab); };
+document.getElementById('lab').onclick = e => { showLab = !showLab; e.target.classList.toggle('on', showLab); LABELS.forEach(l=>l.visible = showLab); dirty = true; };
 document.getElementById('spin').onclick = e => { controls.autoRotate = !controls.autoRotate; controls.autoRotateSpeed = 0.6; e.target.classList.toggle('on', controls.autoRotate); };
-new ResizeObserver(()=>{ camera.aspect = W()/H(); camera.updateProjectionMatrix(); renderer.setSize(W(), H()); labels.setSize(W(), H()); }).observe(wrap);
+new ResizeObserver(()=>{ camera.aspect = W()/H(); camera.updateProjectionMatrix(); renderer.setSize(W(), H()); labels.setSize(W(), H()); dirty = true; }).observe(wrap);
 
+// ------------------------------------------------------------------ merge static parts
+// Hundreds of small parts (fins, bolts, nuts, frame members) share a few materials. Merging
+// them into one mesh per material cuts the draw calls per frame by roughly an order of magnitude.
+(function mergeStatic(){
+  const keep = new Set([shaft, face, noz, ...layers]);
+  plume.traverse(o => keep.add(o));
+  const groups = new Map(), victims = [];
+  scene.updateMatrixWorld(true);
+  scene.traverse(o => {
+    if (!o.isMesh || keep.has(o) || o.material.transparent || (o.material.clippingPlanes || []).length) return;
+    const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+    for (const name of Object.keys(g.attributes)) if (!['position','normal','uv'].includes(name)) g.deleteAttribute(name);
+    if (!g.attributes.uv) return;
+    g.clearGroups(); g.applyMatrix4(o.matrixWorld);
+    if (!groups.has(o.material)) groups.set(o.material, []);
+    groups.get(o.material).push(g); victims.push(o);
+  });
+  victims.forEach(o => o.parent.remove(o));
+  groups.forEach((geos, mat) => { const merged = mergeGeometries(geos, false); if (!merged) return;
+    const m = new THREE.Mesh(merged, mat); m.castShadow = m.receiveShadow = true; scene.add(m); });
+  floor.castShadow = false;
+})();
+
+// ------------------------------------------------------------------ render on demand
+// Static scenes are drawn only when the camera moves; animated ones (firing plume, spinning
+// compressor) run at <= 30 fps, and nothing is drawn while the view is scrolled off screen.
+const animated = (S.phase === 'FIRE' && S.frac > 0.01) || S.charging;
+let dirty = true, visible = true, last = 0;
+controls.addEventListener('change', () => { dirty = true; });
+new IntersectionObserver(es => { visible = es[0].isIntersecting; if (visible) dirty = true; }).observe(wrap);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) dirty = true; });
 const clock = new THREE.Clock();
-function frame(){
-  const dt = clock.getDelta(), t = clock.elapsedTime;
+function frame(now){
+  requestAnimationFrame(frame);
+  if (!visible || document.hidden) return;
+  const moving = goal !== null || controls.autoRotate;
+  if (!dirty && !moving && !(animated && now - last > 33)) { return; }
+  if (animated && !moving && !dirty && now - last <= 33) return;
+  last = now;
+  const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime;
   if (goal){ camera.position.lerp(goal.p, 0.16); controls.target.lerp(goal.t, 0.16); if (camera.position.distanceTo(goal.p) < 1e-3) goal = null; }
   plumeMat.uniforms.t.value = t;
   plume.children.forEach((c,i)=>{ if (i>0) c.material.opacity = 0.18 + 0.08*Math.sin(t*40 + i); });
   if (S.charging) shaft.rotation.x += dt*40;
   flowMat.emissiveIntensity = 0.25 + 0.2*Math.sin(t*6);
-  controls.update(); renderer.render(scene, camera); labels.render(scene, camera);
-  requestAnimationFrame(frame);
+  controls.update();
+  renderer.render(scene, camera); labels.render(scene, camera);
+  dirty = false;
 }
-frame();
+requestAnimationFrame(frame);
 window.__ready = true;
 </script>
 <script>setTimeout(()=>{ if(!window.__ready){ const e=document.getElementById('err'); e.style.display='flex';

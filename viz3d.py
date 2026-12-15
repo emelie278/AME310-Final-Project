@@ -160,7 +160,7 @@ def ring(center, radius, axis="x", color="#38bdf8", width=3, n=48):
 
 
 # ================================================================ geometry
-def tank_profile(r_out, L, n_head=30, n_cyl=90):
+def tank_profile(r_out, L, n_head=20, n_cyl=48):
     """Axial stations (x from 0) and radii for a cylinder with hemispherical heads."""
     phi = np.linspace(-np.pi / 2, 0, n_head)
     x1 = r_out + r_out * np.sin(phi)
@@ -303,7 +303,7 @@ def _tank_surface(ves, x0, z0, P_gauge=0.0, color_mode="appearance", theta=(0, 2
         hover = f"V-101 run tank<br>{names[layer]}"
     return revolve(x, r, theta[0], theta[1], center=(0, 0, z0), color=color, colorscale=cs, lighting=lt,
                    cmin=cmin, cmax=cmax, showscale=showscale, colorbar=cb, hover=hover, opacity=opacity,
-                   n_theta=140 if ves.is_composite else 64)
+                   n_theta=96 if ves.is_composite else 48)
 
 
 def tank_figure(cfg, P_gauge, color_mode="appearance", height=430):
