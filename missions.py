@@ -184,6 +184,38 @@ def _grade_light(r, c):
     return crit, score, "Impulse per kg of loaded vessel (vessel + gas), 300 N s/kg = 100 %"
 
 
+# ----------------------------------------------------------------- 6
+def _setup_copv(c: SimConfig):
+    c.gas = "Nitrogen (N2)"
+    c.compressor_enabled = False
+    c.P_init = 250e5
+    c.t_fire, c.t_end = 0.0, 300.0
+    c.altitude = 0.0
+    v = c.vessel
+    v.construction = "Type IV - polymer liner + fibre overwrap"
+    v.polymer_liner, v.fiber = "HDPE", "Carbon T700S / epoxy"
+    v.r, v.L, v.t, v.t_comp, v.helix_deg = 0.06, 0.60, 0.003, 0.006, 15.0
+    v.h_inner = 15.0
+    v.SF_min = 1.5
+
+
+def _grade_copv(r, c):
+    s = r["summary"]
+    v = c.vessel
+    in_window = s["T_min"] >= v.T_service_min and s["T_max"] <= v.T_service_max
+    crit = [
+        Criterion("Total impulse", s["total_impulse"], "≥ 1200 N s", s["total_impulse"] >= 1200, "N s"),
+        Criterion("Burst safety factor (AIAA S-081 flight COPV)", s["SF_min"], "≥ 1.5", s["SF_min"] >= 1.5),
+        Criterion("Gas T inside composite service window", s["T_min"],
+                  "%.0f-%.0f K" % (v.T_service_min, v.T_service_max), in_window, "K (min)"),
+        Criterion("Construction", 1.0 if v.is_composite else 0.0, "Type III or IV COPV", v.is_composite),
+        Criterion("Thin-wall validity r/t", v.r / v.t_total, "≥ 10", v.thin_wall_ok),
+    ]
+    total_mass = s["vessel_mass"] + r["m"][0]
+    score = min(s["total_impulse"] / total_mass / 450.0, 1.0)
+    return crit, score, "Impulse per kg of loaded composite vessel (450 N s/kg = 100 %)"
+
+
 MISSIONS = [
     Mission("charge", "1. Charge the Run Tank",
             "Fill the 5.4 L steel run tank from 1 atm to 200 bar of nitrogen in under 10 minutes. "
@@ -221,6 +253,17 @@ MISSIONS = [
             _setup_light, _grade_light,
             "For a thin-walled vessel the mass of wall needed scales with P V / (S_y / rho): "
             "compare materials by their specific strength."),
+    Mission("copv", "6. Composite Flight Tank (COPV)",
+            "Qualify a composite overwrapped pressure vessel for a flight cold-gas system: at least 1200 N s at "
+            "sea level, burst factor 1.5, and the gas must stay inside the -40 C to +85 C qualification window "
+            "of the liner and epoxy for the entire blowdown.",
+            ["vessel.construction", "vessel.fiber", "vessel.polymer_liner", "vessel.material", "vessel.t",
+             "vessel.t_comp", "vessel.helix_deg", "vessel.r", "vessel.L", "vessel.h_inner", "P_init",
+             "nozzle.d_throat"],
+            _setup_copv, _grade_copv,
+            "Blowdown is nearly isentropic, T/T0 = (P/P0)^((k-1)/k), so a 250 bar tank chills far below -40 C "
+            "unless heat reaches the gas. Options: a heat-exchanger insert (higher h_inner), a lower charge pressure, "
+            "or a larger tank. Then thin the overwrap: fibre stress = 1.5 P r / t_c."),
 ]
 MISSION_BY_KEY = {m.key: m for m in MISSIONS}
 

@@ -91,7 +91,7 @@ def simulate(cfg: SimConfig) -> SimulationResult:
     V = ves.volume
     Pa = cfg.Pa
     comp.P_in = Pa                       # compressor draws from the local atmosphere
-    mw_cw = ves.wall_mass * ves.mat.c    # wall heat capacity [J/K]
+    mw_cw = ves.wall_heat_capacity     # wall heat capacity [J/K] (sum over layers)
 
     m0 = gas.mass(cfg.P_init, cfg.T_init, V)
     y0 = np.zeros(12)
@@ -193,7 +193,7 @@ def simulate(cfg: SimConfig) -> SimulationResult:
                 events_log.append((t, "Pressure switch reset: compressor ON at %.1f bar" % (P_of(y) / 1e5)))
             if "ev_yield" in names:
                 status = "VESSEL YIELDED"
-                events_log.append((t, "FAILURE: wall stress reached yield strength (SF = 1)"))
+                events_log.append((t, "FAILURE: %s at %.1f bar (SF = 1)" % (ves.stresses(P_of(y) - Pa)["mode"], P_of(y) / 1e5)))
                 break
             if "ev_empty" in names:
                 status = "tank depleted"
@@ -320,7 +320,8 @@ def _warnings(r, cfg):
     w = []
     s = r["summary"]
     if r["status"] == "VESSEL YIELDED":
-        w.append("CRITICAL: vessel wall reached yield - test stand destroyed.")
+        w.append("CRITICAL: vessel reached its structural limit (%s) - test stand destroyed."
+                 % cfg.vessel.stresses(np.nanmax(r["P"]) - cfg.Pa)["mode"])
     elif s["SF_min"] < cfg.vessel.SF_min:
         w.append("Safety factor fell to %.2f, below the required %.1f." % (s["SF_min"], cfg.vessel.SF_min))
     if np.isfinite(s["comp_T_max"]) and s["comp_T_max"] > cfg.compressor.T_limit:
@@ -329,7 +330,11 @@ def _warnings(r, cfg):
     if s["T_min"] < 150:
         w.append("Gas temperature fell to %.0f K - risk of seal embrittlement/condensation." % s["T_min"])
     if not cfg.vessel.thin_wall_ok:
-        w.append("r/t = %.1f < 10: thin-wall stress theory is no longer accurate." % (cfg.vessel.r / cfg.vessel.t))
+        w.append("r/t = %.1f < 10: thin-wall stress theory is no longer accurate." % (cfg.vessel.r / cfg.vessel.t_total))
+    w.extend(cfg.vessel.service_window_violations(s["T_min"], s["T_max"]))
+    if cfg.vessel.is_composite and not cfg.vessel.ply_split["feasible"]:
+        w.append("Helix angle above 54.7 deg: helical plies alone over-reinforce the hoop direction; "
+                 "the netting laminate cannot be balanced.")
     t, F, reg = r["t"], r["thrust"], r["regime"]
     if len(t) > 1 and any(x == "shock_in_nozzle" for x in reg):
         shock_F = np.where(np.array([x == "shock_in_nozzle" for x in reg]), F, 0.0)

@@ -19,12 +19,18 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from thermo.gases import GASES
-from thermo.vessel import MATERIALS, HEAT_MODELS
+from thermo.vessel import MATERIALS, HEAT_MODELS, CONSTRUCTIONS, FIBERS, POLYMER_LINERS
 from thermo.simulation import SimConfig, simulate
 from thermo.nozzle import optimum_area_ratio, REGIMES
 from missions import MISSIONS, MISSION_BY_KEY, evaluate
 import validation
 import viz
+import viz3d
+import levels as lv
+import telemetry
+import tutor
+import report
+from thermo.nozzle import nozzle_performance
 
 st.set_page_config(page_title="Test Stand | Thermodynamic Simulator", layout="wide")
 
@@ -46,17 +52,47 @@ h3 { font-size: 1.0rem !important; color: #c9d1db !important; border-bottom: 1px
 """, unsafe_allow_html=True)
 
 
+def embed_html(html, height):
+    """Embed self-contained HTML (schematic, telemetry console). Uses st.iframe where available."""
+    if hasattr(st, "iframe"):
+        st.iframe(html, height=height)
+    else:
+        components.html(html, height=height)
+
+
 def page_header(title, subtitle):
     st.title(title)
     st.markdown(f'<div class="eng-sub">{subtitle}</div>', unsafe_allow_html=True)
 
 
-PAGES = ["Overview", "Free play", "Mission mode", "Comparison mode",
-         "Validation lab", "Theory and assumptions"]
+PAGES = ["Overview", "Hardware explorer", "Training", "Free play", "Fault diagnosis", "Mission mode",
+         "Failure investigation", "Campaign planner", "Comparison mode", "Validation lab",
+         "Theory and assumptions", "Levels and access"]
 if "page" not in st.session_state:
     st.session_state.page = PAGES[0]
 if "mission_log" not in st.session_state:
     st.session_state.mission_log = {}
+if "progress" not in st.session_state:
+    st.session_state.progress = {"training": 0, "faults": 0, "missions": 0, "investigations": 0, "copv_passed": False}
+    st.session_state.solved = {"training": set(), "faults": set(), "investigations": set()}
+if "level" not in st.session_state:
+    st.session_state.level = 1
+
+
+def current_level():
+    return lv.LEVEL_BY_N[st.session_state.level]
+
+
+def record(kind, key):
+    """Record a solved item once and update the progress counters."""
+    sol = st.session_state.solved.setdefault(kind, set())
+    if key not in sol:
+        sol.add(key)
+        st.session_state.progress[kind] = len(sol)
+        new = lv.unlocked_level(st.session_state.progress)
+        if new > st.session_state.get("max_level_seen", 1):
+            st.session_state.max_level_seen = new
+            st.toast(f"Level {new} unlocked: {lv.LEVEL_BY_N[new].title}", icon="🔓")
 
 
 # =============================================================== controls
@@ -95,23 +131,55 @@ def build_controls(cfg: SimConfig, prefix: str, allowed=None, show_schedule=True
     with tabs[1]:
         v = cfg.vessel
         c1, c2, c3 = st.columns(3)
-        v.material = c1.selectbox("Wall material", list(MATERIALS), index=list(MATERIALS).index(v.material),
-                                  key=k("material"), disabled=lock("vessel.material"))
-        v.r = c2.slider("Inner radius [cm]", 2.0, 15.0, float(v.r * 100), 0.5, key=k("r"),
+        v.construction = c1.selectbox("Construction", CONSTRUCTIONS, index=CONSTRUCTIONS.index(v.construction),
+                                      key=k("construction"), disabled=lock("vessel.construction"),
+                                      help="Type I: all-metal. Type III: load-sharing metal liner + fibre overwrap. "
+                                           "Type IV: polymer liner (gas barrier only) + fibre overwrap.")
+        if v.is_type4:
+            v.polymer_liner = c2.selectbox("Polymer liner", list(POLYMER_LINERS),
+                                           index=list(POLYMER_LINERS).index(v.polymer_liner),
+                                           key=k("pliner"), disabled=lock("vessel.polymer_liner"))
+        else:
+            v.material = c2.selectbox("Wall material" if not v.is_composite else "Metal liner", list(MATERIALS),
+                                      index=list(MATERIALS).index(v.material),
+                                      key=k("material"), disabled=lock("vessel.material"))
+        v.t = c3.slider(("Wall thickness [mm]" if not v.is_composite else "Liner thickness [mm]"), 0.5, 20.0,
+                        float(v.t * 1000), 0.5, key=k("t"), disabled=lock("vessel.t")) / 1000
+        if v.is_composite:
+            d1, d2, d3 = st.columns(3)
+            v.fiber = d1.selectbox("Overwrap fibre", list(FIBERS), index=list(FIBERS).index(v.fiber),
+                                   key=k("fiber"), disabled=lock("vessel.fiber"))
+            v.t_comp = d2.slider("Overwrap thickness [mm]", 0.5, 20.0, float(v.t_comp * 1000), 0.25,
+                                 key=k("tcomp"), disabled=lock("vessel.t_comp")) / 1000
+            v.helix_deg = d3.slider("Helical winding angle [deg]", 5.0, 54.0, float(v.helix_deg), 1.0,
+                                    key=k("helix"), disabled=lock("vessel.helix_deg"),
+                                    help="Angle of the helical plies from the tank axis. Hoop plies are added so "
+                                         "both ply families carry the same fibre stress (balanced netting design).")
+            sp = v.ply_split
+            st.caption(f"Layup: **{100 * sp['hoop']:.0f} % hoop / {100 * sp['helical']:.0f} % helical** by thickness. "
+                       f"{v.fib.note} Liner carries **{100 * v.liner_share():.0f} %** of the hoop load. "
+                       f"Qualification window {v.T_service_min - 273.15:.0f} °C to {v.T_service_max - 273.15:.0f} °C.")
+        e1, e2, e3 = st.columns(3)
+        v.r = e1.slider("Inner radius [cm]", 2.0, 15.0, float(v.r * 100), 0.5, key=k("r"),
                         disabled=lock("vessel.r")) / 100
-        v.L = c3.slider("Cylinder length [cm]", 0.0, 100.0, float(v.L * 100), 1.0, key=k("L"),
+        v.L = e2.slider("Cylinder length [cm]", 0.0, 100.0, float(v.L * 100), 1.0, key=k("L"),
                         disabled=lock("vessel.L")) / 100
-        v.t = c1.slider("Wall thickness [mm]", 1.0, 20.0, float(v.t * 1000), 0.5, key=k("t"),
-                        disabled=lock("vessel.t")) / 1000
-        hm = c2.selectbox("Wall heat-transfer model", list(HEAT_MODELS),
+        hm = e3.selectbox("Wall heat-transfer model", list(HEAT_MODELS),
                           index=list(HEAT_MODELS).index(_heat_label(v.h_inner)),
-                          key=k("hmodel"), disabled=lock("vessel.h_inner"))
+                          key=k("hmodel"), disabled=lock("vessel.h_inner"),
+                          help="Near-isothermal represents a tank with an internal heat-exchanger insert.")
         v.h_inner = HEAT_MODELS[hm]
-        c3.metric("Volume", f"{v.volume * 1e3:.2f} L")
-        c3.metric("Vessel mass", f"{v.wall_mass:.2f} kg")
-        c2.metric("Max. pressure at SF = %.1f" % v.SF_min, f"{v.max_pressure(v.SF_min) / 1e5:.0f} bar")
+        v.SF_min = e1.slider("Required safety factor (burst factor for COPVs)", 1.2, 4.0, float(v.SF_min), 0.1,
+                             key=k("sfmin"), disabled=lock("vessel.SF_min"))
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Volume", f"{v.volume * 1e3:.2f} L")
+        m2.metric("Vessel mass", f"{v.wall_mass:.2f} kg")
+        m3.metric("MAWP at SF %.1f" % v.SF_min, f"{v.max_pressure(v.SF_min) / 1e5:.0f} bar")
+        m4.metric("Governing failure mode", v.stresses(100e5)["mode"])
         if not v.thin_wall_ok:
-            st.warning(f"r/t = {v.r / v.t:.1f} < 10 - thin-wall stress formulas lose accuracy.")
+            st.warning(f"r/t = {v.r / v.t_total:.1f} < 10 - thin-wall stress formulas lose accuracy.")
+        if v.is_composite and not v.ply_split["feasible"]:
+            st.warning("A helix angle above 54.7° cannot be balanced with hoop plies.")
     with tabs[2]:
         c = cfg.compressor
         c1, c2, c3 = st.columns(3)
@@ -215,13 +283,13 @@ def playback(res, key):
         step = speed * max(1, n // 300)
         for i in list(range(start, n, step)) + [n - 1]:
             with holder:
-                components.html(viz.system_svg(viz.state_at(res, i), res["config"], P_max, F_max), height=310)
+                embed_html(viz.system_svg(viz.state_at(res, i), res["config"], P_max, F_max), 310)
             st.session_state[sk] = i
             time.sleep(0.04)
     idx = st.slider("Time index", 0, n - 1, key=sk)
     st.caption(f"t = {res['t'][idx]:.2f} s of {res['t'][-1]:.1f} s   |   phase {res['phase'][idx]}")
     with holder:
-        components.html(viz.system_svg(viz.state_at(res, idx), res["config"], P_max, F_max), height=310)
+        embed_html(viz.system_svg(viz.state_at(res, idx), res["config"], P_max, F_max), 310)
 
 
 def chart_grid(figs, key, ncols=2):
@@ -264,53 +332,140 @@ def results_charts(results: dict, key, T_limit=None):
             st.plotly_chart(viz.energy_figure(list(results.values())[0]), key=f"{key}_en")
 
 
-def results_block(res, key, label="Run"):
-    st.subheader("Schematic playback")
-    playback(res, key)
+def hardware_3d(res, key, idx=None):
+    """3D views of the hardware at one instant of the run."""
+    n = len(res["t"])
+    sk = f"{key}_3didx"
+    if idx is None:
+        default = int(np.argmax(res["thrust"])) if res["thrust"].max() > 0 else n - 1
+        idx = st.slider("Instant shown in 3D", 0, n - 1, default, key=sk,
+                        help="Drag to see the hardware at any point of the test.")
+    state = viz.state_at(res, idx)
+    state["thrust_frac"] = state["thrust"] / max(res["thrust"].max(), 1e-9)
+    cfg = res["config"]
+    st.caption(f"t = {state['t']:.2f} s  |  {state['phase']}  |  drag to rotate, scroll to zoom, double-click to reset")
+    st.plotly_chart(viz3d.assembly_figure(cfg, state), key=f"{key}_asm")
+    c1, c2 = st.columns(2)
+    with c1:
+        mode = st.radio("Tank colouring", ["appearance", "stress"], horizontal=True, key=f"{key}_tcm",
+                        format_func=lambda x: {"appearance": "Material", "stress": "Stress / allowable"}[x])
+        st.plotly_chart(viz3d.tank_figure(cfg, max(state["P"] - cfg.Pa, 0), mode, height=400), key=f"{key}_tank")
+    with c2:
+        nz = nozzle_performance(res["gas"], state["P"], state["T"], cfg.Pa, cfg.nozzle.d_throat, cfg.nozzle.eps,
+                                cfg.nozzle.Cd) if state["phase"] == "FIRE" else None
+        st.write("")
+        st.write("")
+        st.plotly_chart(viz3d.nozzle_figure(cfg, state, res["gas"], nz, height=400), key=f"{key}_noz")
+
+
+def tutor_panel(res, key):
+    icons = {"alarm": "🔴", "warn": "🟠", "ok": "🟢", "info": "🔵"}
+    for lvl, title, txt in tutor.analyze(res):
+        st.markdown(f"{icons[lvl]} **{title}**  \n{txt}")
+    st.markdown("---")
+    q = st.text_input("Ask the tutor a question about this run or the theory", key=f"{key}_q",
+                      placeholder="e.g. Why does the tank get cold during the burn?")
+    if q:
+        try:
+            api = st.secrets["ANTHROPIC_API_KEY"]
+        except Exception:
+            api = None
+        st.info(tutor.ask(q, res, api))
+    st.caption("The run analysis is computed directly from the model. Free-form questions use Claude when an "
+               "ANTHROPIC_API_KEY is set in the app's secrets, and a built-in glossary otherwise.")
+
+
+def report_panel(res, key, mission=None):
+    lvl = lv.LEVEL_BY_N[st.session_state.level]
+    just = st.text_area("Design justification (defend your engineering decisions; included in the report)",
+                        key=f"{key}_just", height=110,
+                        placeholder="e.g. I chose a Type IV COPV because ... The burst factor of 1.8 gives margin for ...")
+    if lvl.n >= 3 and just.strip():
+        st.session_state.setdefault("justifications", {})[key] = just
+    if st.button("Generate engineering test report (PDF)", key=f"{key}_rep"):
+        pdf, tid = report.build_report(res, st.session_state.get("engineer", ""), f"{lvl.title} ({lvl.role})",
+                                       justification=just, mission=mission)
+        st.session_state[f"{key}_pdf"] = (pdf, tid)
+    if f"{key}_pdf" in st.session_state:
+        pdf, tid = st.session_state[f"{key}_pdf"]
+        st.download_button(f"Download {tid}.pdf", pdf, f"{tid}.pdf", "application/pdf", key=f"{key}_repdl")
+
+
+def results_block(res, key, label="Run", sensor_faults=None, mission=None, show_3d=True):
+    st.subheader("Live telemetry")
+    embed_html(telemetry.console_html(res, sensor_faults), 660)
+    if show_3d:
+        st.subheader("Test stand hardware (3D)")
+        hardware_3d(res, key)
     st.subheader("Performance")
     performance_panel(res)
-    st.subheader("Data")
-    results_charts({label: res}, key, T_limit=res["config"].compressor.T_limit)
-    df = pd.DataFrame({k: res[k] for k in ["t", "P", "T", "Tw", "m", "mdot_in", "mdot_out", "thrust",
-                                           "Isp", "SF", "comp_power"]})
-    df["phase"], df["regime"] = res["phase"], res["regime"]
-    st.download_button("Download time history (CSV)", df.to_csv(index=False), f"{key}_run.csv",
-                       key=f"{key}_dl")
+    t_names = ["Data", "Process schematic", "Engineering tutor", "Test report"]
+    tabs = st.tabs(t_names)
+    with tabs[0]:
+        results_charts({label: res}, key, T_limit=res["config"].compressor.T_limit)
+        df = pd.DataFrame({k: res[k] for k in ["t", "P", "T", "Tw", "m", "mdot_in", "mdot_out", "thrust",
+                                               "Isp", "SF", "comp_power"]})
+        df["phase"], df["regime"] = res["phase"], res["regime"]
+        st.download_button("Download time history (CSV)", df.to_csv(index=False), f"{key}_run.csv",
+                           key=f"{key}_dl")
+    with tabs[1]:
+        playback(res, key)
+    with tabs[2]:
+        tutor_panel(res, key)
+    with tabs[3]:
+        report_panel(res, key, mission)
 
 
 # =============================================================== pages
 def page_home():
     page_header("Pressure-fed rocket test stand",
                 "THERMODYNAMIC SIMULATOR  //  AME 310 ENGINEERING THERMODYNAMICS I  //  PART F: SSSF + TRANSIENT")
+    lvl = current_level()
     st.markdown(
-        "A cold-gas rocket test stand built from three thermodynamic devices:\n\n"
+        "A virtual cold-gas rocket test stand built from three thermodynamic devices, operated the way a real test "
+        "facility is: with live telemetry, access levels, fault diagnosis, failure investigations and signed test reports.\n\n"
         "1. **C-101 multistage compressor** (steady-state, steady-flow) charges the run tank from the atmosphere.\n"
-        "2. **V-101 run tank** (transient control volume) stores the gas; its mass, pressure and temperature "
-        "change with time, and its wall stress is monitored against the material yield strength.\n"
+        "2. **V-101 run tank** (transient control volume): an all-metal tank or a **composite overwrapped pressure "
+        "vessel (COPV)**. Its mass, pressure and temperature change with time, and the wall is checked for yield, "
+        "fibre burst and the composite service-temperature window.\n"
         "3. **N-101 converging-diverging nozzle** (steady-state, steady-flow) expands the gas to produce thrust, "
         "switching between subsonic, shock-in-nozzle, over-, ideally- and under-expanded operation.\n")
-    demo = SimConfig(P_init=101_325.0, P_cutoff=150e5, t_fire=200.0, t_end=400.0)
-    demo.compressor.stages, demo.compressor.intercool, demo.compressor.aftercool = 4, True, True
-    demo.compressor.mdot = 0.006
+    demo = _demo_cfg()
     res = cached_run(demo)
     i = int(np.argmax(res["thrust"]))
-    components.html(viz.system_svg(viz.state_at(res, i), demo, res["P"].max(), res["thrust"].max()),
-                    height=310)
+    state = viz.state_at(res, i)
+    state["thrust_frac"] = 1.0
+    st.plotly_chart(viz3d.assembly_figure(demo, state, height=470), key="home_asm")
+    st.caption("Type III COPV demonstration run at peak thrust. Drag to rotate.")
+    st.subheader(f"You are Level {lvl.n}: {lvl.title} ({lvl.role} access)")
+    st.write(lvl.summary)
+    cols = st.columns(4)
+    for col, L in zip(cols, lv.LEVELS):
+        with col:
+            with st.container(border=True):
+                st.markdown(f"**LEVEL {L.n} · {L.title.upper()}**")
+                st.caption(L.summary)
     st.subheader("Modules")
     cols = st.columns(3)
     blurbs = [
-        ("Free play", "Change any operating condition and run unlimited experiments."),
-        ("Mission mode", "Five engineering challenges graded on real performance criteria."),
+        ("Hardware explorer", "3D test article, composite parts and component data sheet."),
+        ("Training", "Level 1: basic thermodynamics challenges with worked solutions."),
+        ("Free play", "Operate the stand within your access level and watch live telemetry."),
+        ("Fault diagnosis", "Level 2: find the hidden fault from sensor readings."),
+        ("Mission mode", "Six engineering challenges graded on real performance criteria."),
+        ("Failure investigation", "Level 3: find the root cause and defend the corrective action."),
+        ("Campaign planner", "Level 4: budget, schedule, reliability and crew for a test campaign."),
         ("Comparison mode", "Run two cases side by side and compare every property."),
         ("Validation lab", "Check the model against exact solutions and conservation laws."),
-        ("Theory and assumptions", "Governing equations, assumptions and numerical methods."),
     ]
     for j, (pg, text) in enumerate(blurbs):
         with cols[j % 3]:
             st.markdown(f"**{pg.upper()}**  \n{text}")
-            if st.button("Open", key=f"open_{j}"):
+            if pg in lvl.pages and st.button("Open", key=f"open_{j}"):
                 st.session_state.page = pg
                 st.rerun()
+            elif pg not in lvl.pages:
+                st.caption("Locked at your level")
 
 
 @st.cache_data(show_spinner=False, max_entries=64)
@@ -323,14 +478,17 @@ def cached_run(cfg):
 
 
 def page_free_play():
-    page_header("Free play", "UNRESTRICTED OPERATION  //  CHANGES TAKE EFFECT WHEN YOU RUN")
-    st.caption("No restrictions - build any test sequence. Changes take effect when you press Run.")
+    page_header("Free play", "OPERATE THE STAND  //  ACCESS DEPENDS ON YOUR LEVEL  //  CHANGES TAKE EFFECT WHEN YOU RUN")
     if "fp_cfg" not in st.session_state:
         cfg = SimConfig(P_init=101_325.0, P_cutoff=150e5, t_fire=200.0, t_end=400.0)
         cfg.compressor.stages, cfg.compressor.intercool = 3, True
         cfg.compressor.mdot = 0.006
         st.session_state.fp_cfg = cfg
-    cfg = build_controls(copy.deepcopy(st.session_state.fp_cfg), "fp")
+    lvl = current_level()
+    if lvl.controls is not None:
+        st.info(f"**{lvl.title} access ({lvl.role}).** Locked controls are greyed out. "
+                f"Higher levels unlock more of the test stand: see *Levels and access*.")
+    cfg = build_controls(copy.deepcopy(st.session_state.fp_cfg), "fp", allowed=lvl.controls)
     if st.button("Run simulation", type="primary", key="fp_run"):
         with st.spinner("Integrating mass and energy equations..."):
             st.session_state.fp_res = simulate(cfg)
@@ -350,9 +508,17 @@ def page_free_play():
 
 def page_missions():
     page_header("Mission mode", "ENGINEERING CHALLENGES  //  SCORED AGAINST THERMODYNAMIC LIMITS")
-    titles = [m.title for m in MISSIONS]
+    allowed_keys = lv.MISSIONS_FOR_LEVEL[st.session_state.level]
+    avail = [m for m in MISSIONS if m.key in allowed_keys]
+    locked = [m.title for m in MISSIONS if m.key not in allowed_keys]
+    if not avail:
+        st.warning("Missions open at Level 2 (Test Engineer).")
+        return
+    if locked:
+        st.caption("Locked at your level: " + ", ".join(locked))
+    titles = [m.title for m in avail]
     sel = st.selectbox("Select a mission", titles, key="mission_sel")
-    m = MISSIONS[titles.index(sel)]
+    m = avail[titles.index(sel)]
     st.info(f"**Briefing:** {m.briefing}")
     with st.expander("Engineering hint"):
         st.write(m.hint)
@@ -368,6 +534,11 @@ def page_missions():
         best = st.session_state.mission_log.get(m.key)
         if ev["passed"] and (best is None or ev["score"] > best):
             st.session_state.mission_log[m.key] = ev["score"]
+        if ev["passed"]:
+            st.session_state.progress["missions"] = len(st.session_state.mission_log)
+            if m.key == "copv":
+                st.session_state.progress["copv_passed"] = True
+            record("missions_done", m.key)
     if f"mres_{m.key}" in st.session_state:
         res, ev = st.session_state[f"mres_{m.key}"]
         if ev["passed"]:
@@ -378,12 +549,12 @@ def page_missions():
         st.dataframe(pd.DataFrame([{"Requirement": c.label, "Achieved": f"{c.value:.3g} {c.unit}".strip(),
                                     "Target": c.target, "Result": "PASS" if c.passed else "FAIL"}
                                    for c in ev["criteria"]]), hide_index=True)
-        results_block(res, f"ms_viz_{m.key}", label=m.title)
+        results_block(res, f"ms_viz_{m.key}", label=m.title, mission=m.title)
     st.subheader("Mission progress")
     st.dataframe(pd.DataFrame([{"Mission": mm.title,
                                 "Best passing score": (f"{100 * st.session_state.mission_log[mm.key]:.1f} %"
                                                        if mm.key in st.session_state.mission_log else "-")}
-                               for mm in MISSIONS]), hide_index=True)
+                               for mm in avail]), hide_index=True)
 
 
 def page_compare():
@@ -474,6 +645,13 @@ def page_theory():
     st.latex(r"h_0=h_e+\frac{V_e^2}{2},\qquad F=\dot m V_e+(P_e-P_a)A_e,\qquad I_{sp}=\frac{F}{\dot m g_0}")
     st.markdown("**Vessel wall - thin-wall stresses**")
     st.latex(r"\sigma_h=\frac{Pr}{t},\quad \sigma_a=\frac{Pr}{2t},\quad SF=\frac{S_y}{\sigma_{vm}}")
+    st.markdown("**Composite overwrapped vessel (Type III / IV) - netting analysis**")
+    st.latex(r"N_h=Pr,\quad N_a=\frac{Pr}{2},\quad \sigma_f=\frac{N_h+N_a}{t_c}=\frac{1.5\,Pr}{t_c},\quad "
+             r"\frac{t_{hel}}{t_c}=\frac{1}{3\cos^2\alpha},\quad SF_{burst}=\frac{X_t}{\sigma_f}")
+    st.latex(r"\text{Type III load share: }\ \frac{N_{h,liner}}{N_h}=\frac{E_l t_l}{E_l t_l+E_{c,hoop}t_c},\qquad "
+             r"SF=\min(SF_{liner},\,SF_{burst})")
+    st.markdown("**Composite service window** (resin / liner qualification): "
+                "T_min ≤ T_gas ≤ T_max, typically 233-358 K (−40 °C to +85 °C).")
     st.subheader("Modeling assumptions")
     st.markdown("""
 * Ideal gas with constant specific heats (N₂, air, He; Borgnakke & Sonntag Table A.5).
@@ -488,6 +666,12 @@ def page_theory():
 * Wall heat transfer: convection with a chosen coefficient to a lumped-capacitance wall, which itself
   exchanges heat with ambient air (h = 10 W/m²K).
 * Structural check uses thin-wall theory (valid for r/t ≥ 10) and the von Mises criterion.
+* Composite overwraps: netting analysis (fibres carry all membrane load, resin carries none), balanced
+  hoop + helical laminate, lamina strength at ~60 % fibre volume fraction. Type III liners share the hoop
+  load by equal hoop strain; Type IV polymer liners carry no load. The layered wall is still lumped for
+  heat transfer (its heat capacity is the sum over layers); a polymer liner's low conductivity would
+  reduce the effective h_inner, so the near-isothermal setting represents an internal heat-exchanger insert.
+* Sensor channels add Gaussian instrument noise to the true state for the telemetry display only.
 """)
     st.subheader("Numerical methods")
     st.markdown("""
@@ -502,18 +686,326 @@ def page_theory():
 """)
 
 
+
+
+# =============================================================== new pages (v2)
+def _demo_cfg(construction="Type III - metal liner + fibre overwrap"):
+    c = SimConfig(P_init=101_325.0, P_cutoff=150e5, t_fire=200.0, t_end=400.0)
+    c.compressor.stages, c.compressor.intercool, c.compressor.aftercool = 5, True, True
+    c.compressor.mdot = 0.006
+    c.vessel.construction = construction
+    if c.vessel.is_composite:
+        c.vessel.t, c.vessel.t_comp = 0.002, 0.004
+    return c
+
+
+def page_hardware():
+    page_header("Hardware explorer", "TEST ARTICLE  //  COMPONENTS AND COMPOSITE PARTS  //  BUILT FROM THE MODEL DIMENSIONS")
+    st.caption("Every part is drawn from the dimensions in the model, so changing the hardware changes the picture. "
+               "Drag to rotate, scroll to zoom.")
+    c1, c2, c3 = st.columns(3)
+    con = c1.selectbox("Run tank construction", CONSTRUCTIONS, index=1, key="hx_con")
+    fib = c2.selectbox("Overwrap fibre", list(FIBERS), key="hx_fib", disabled=con.startswith("Type I "))
+    helix = c3.slider("Helical winding angle [deg]", 5.0, 54.0, 15.0, 1.0, key="hx_hel",
+                      disabled=con.startswith("Type I "))
+    cfg = _demo_cfg(con)
+    cfg.vessel.fiber, cfg.vessel.helix_deg = fib, helix
+    res = cached_run(cfg)
+    st.subheader("Assembly")
+    hardware_3d(res, "hx")
+    st.subheader("Component data sheet")
+    v = cfg.vessel
+    rows = [
+        {"Tag": "C-101", "Component": "Multistage reciprocating compressor", "Model": "SSSF, per-stage isentropic efficiency",
+         "Key data": f"{cfg.compressor.stages} stages, η = {cfg.compressor.eta}, intercooled, aftercooler to 300 K"},
+        {"Tag": "XV-101", "Component": "Fill valve (pneumatic ball valve)", "Model": "Instant open/close",
+         "Key data": "Closes when PSH-101 trips at the cut-off pressure"},
+        {"Tag": "V-101", "Component": "Run tank", "Model": "Transient control volume, lumped wall",
+         "Key data": f"{v.construction}; {v.volume * 1e3:.2f} L; {v.wall_mass:.2f} kg; MAWP {v.max_pressure(v.SF_min) / 1e5:.0f} bar"},
+        {"Tag": "PT-101 / TT-101", "Component": "Pressure transducer / thermocouple", "Model": "Sampled with noise",
+         "Key data": "±0.15 bar, ±0.4 K (1σ)"},
+        {"Tag": "XV-102", "Component": "Main run valve", "Model": "Instant open", "Key data": "Starts the firing"},
+        {"Tag": "N-101", "Component": "Conical C-D nozzle (316 stainless)", "Model": "Quasi-1D isentropic + normal shock",
+         "Key data": f"d* = {cfg.nozzle.d_throat * 1e3:.1f} mm, ε = {cfg.nozzle.eps}, 15° divergence"},
+        {"Tag": "LC-101", "Component": "Thrust load cell", "Model": "F = ṁVₑ + (Pₑ − Pₐ)Aₑ", "Key data": "±0.6 N (1σ)"},
+    ]
+    st.dataframe(pd.DataFrame(rows), hide_index=True)
+    st.subheader("Composite parts: what a COPV is and how it is modelled")
+    a, b = st.columns(2)
+    with a:
+        st.markdown("""
+**Construction types**
+* **Type I**: all-metal (steel, aluminum, titanium). Heavy, tolerant of damage and temperature.
+* **Type III**: thin seamless **metal liner** (usually 6061-T6) **fully overwrapped** with carbon fibre/epoxy.
+  The liner shares the hoop load with the fibres and is often autofrettaged (yielded once during proof test).
+* **Type IV**: **polymer liner** (HDPE or PA6) that only stops gas permeation. The **fibres carry all the load**.
+  Metal **polar bosses** at the domes carry the valve and fittings.
+
+**Winding**
+* **Helical (or polar) plies** at a low angle α to the axis carry the axial load and form the domes.
+* **Hoop plies** at ~90° carry the extra hoop load on the cylinder.
+* A balanced design gives both ply families the same fibre stress. Then σ_f = 1.5 P r / t_c for any α,
+  identical to geodesic winding at 54.7°.
+""")
+    with b:
+        st.markdown("""
+**Why composites matter thermodynamically**
+* The epoxy matrix and polymer liners are qualified only over a limited range, typically
+  **−40 °C to +85 °C** (SAE J2579 / ISO 11119 practice).
+* **Filling** heats the contents (adiabatic limit T → k·T_in), so fast fills of Type IV tanks are limited by
+  liner temperature, not pressure.
+* **Blowdown** is nearly isentropic, T/T₀ = (P/P₀)^((k−1)/k), so a 200 bar tank can chill far below −40 °C.
+  The liner contracts away from the overwrap and the resin can micro-crack.
+* A polymer liner is a poor conductor (k ≈ 0.4 W/m·K vs 167 for aluminum), so less wall heat reaches the gas.
+
+**Failure modes checked by the simulator**
+* Overwrap **fibre burst** (netting analysis, burst factor).
+* **Liner yield** (Type III, equal hoop strain load sharing).
+* **Service temperature window** (high and low).
+* Flight COPVs use a burst factor of 1.5 (AIAA S-081). Ground cylinders use much higher stress ratios.
+""")
+    st.dataframe(pd.DataFrame([{"Overwrap": f.name, "Fibre-direction strength [MPa]": f.yield_strength / 1e6,
+                                "E₁ [GPa]": f.E / 1e9, "Density [kg/m³]": f.density,
+                                "Specific strength [kN·m/kg]": round(f.yield_strength / f.density / 1e3),
+                                "Notes": f.note} for f in FIBERS.values()]
+                              + [{"Overwrap": m.name + " (metal, yield)", "Fibre-direction strength [MPa]": m.yield_strength / 1e6,
+                                  "E₁ [GPa]": m.E / 1e9, "Density [kg/m³]": m.density,
+                                  "Specific strength [kN·m/kg]": round(m.yield_strength / m.density / 1e3),
+                                  "Notes": m.note} for m in MATERIALS.values()]), hide_index=True)
+    st.caption("Laminate values are typical unidirectional lamina properties at ~60 % fibre volume fraction.")
+
+
+def page_training():
+    page_header("Training", "LEVEL 1  //  JUNIOR ENGINEER  //  BASIC THERMODYNAMICS CHALLENGES")
+    st.write("Answer each question with a number. Answers within 3 % pass. After an attempt, the worked solution "
+             "appears so you can learn from it. Passing 3 of 4 unlocks **Level 2 - Test Engineer**.")
+    for ch in lv.training_challenges():
+        with st.container(border=True):
+            st.markdown(f"**{ch.title}**")
+            st.write(ch.question)
+            c1, c2 = st.columns([2, 1])
+            val = c1.number_input(f"Your answer [{ch.unit}]", value=None, key=f"tr_{ch.key}", format="%.3f")
+            if c2.button("Check", key=f"trb_{ch.key}"):
+                st.session_state[f"tr_done_{ch.key}"] = val
+            if f"tr_done_{ch.key}" in st.session_state:
+                v = st.session_state[f"tr_done_{ch.key}"]
+                if v is not None and abs(v - ch.answer) <= ch.tol * abs(ch.answer):
+                    st.success(f"Correct: {ch.answer:.4g} {ch.unit}")
+                    record("training", ch.key)
+                else:
+                    st.error("Not quite. Check the worked solution.")
+                st.markdown("Worked solution: " + ch.solution)
+    st.progress(min(st.session_state.progress["training"] / 3, 1.0),
+                text=f"Training challenges passed: {st.session_state.progress['training']} / 4 (3 needed)")
+
+
+def page_faults():
+    page_header("Fault diagnosis", "LEVEL 2  //  TEST ENGINEER  //  INTERPRET SENSOR READINGS")
+    if st.session_state.level < 2:
+        st.warning("Fault diagnosis opens at Level 2 (Test Engineer).")
+        return
+    st.write("The stand runs its standard acceptance test (charge to 150 bar, hold, fire). A hidden fault may be "
+             "present in the hardware or the instrumentation. Compare the telemetry with the nominal reference run "
+             "and identify the fault. Correct diagnoses count toward **Level 3 - Lead Engineer**.")
+    if "fd_fault" not in st.session_state or st.button("Load a new test article", key="fd_new"):
+        rng = np.random.default_rng()
+        st.session_state.fd_fault = lv.FAULTS[int(rng.integers(len(lv.FAULTS)))].key
+        st.session_state.pop("fd_answer", None)
+    fault = lv.FAULT_BY_KEY[st.session_state.fd_fault]
+    nominal = cached_run(lv.acceptance_test_config())
+    cfg = lv.acceptance_test_config()
+    fault.apply(cfg)
+    res = cached_run(cfg)
+    st.subheader("Reference: nominal acceptance test")
+    sn, sf = nominal["summary"], res["summary"]
+    comp = pd.DataFrame([
+        {"Reading": "Peak thrust LC-101 [N]", "Nominal": sn["peak_thrust"], "This article": sf["peak_thrust"]},
+        {"Reading": "Burn time [s]", "Nominal": sn["burn_time"], "This article": sf["burn_time"]},
+        {"Reading": "Total impulse [N s]", "Nominal": sn["total_impulse"], "This article": sf["total_impulse"]},
+        {"Reading": "Peak compressor discharge TT-201 [K]", "Nominal": sn["comp_T_max"], "This article": sf["comp_T_max"]},
+        {"Reading": "Compressor work [kJ]", "Nominal": sn["comp_work_kJ"], "This article": sf["comp_work_kJ"]},
+        {"Reading": "PT-101 at end of charge [bar]", "Nominal": sn["P_max_bar"],
+         "This article": sf["P_max_bar"] * fault.sensor.get("PT-101", 1.0)},
+        {"Reading": "TT-101 at end of charge [K]", "Nominal": float(nominal["T"][np.argmax(nominal["P"])]),
+         "This article": float(res["T"][np.argmax(res["P"])])},
+    ])
+    comp["Difference"] = (100 * (comp["This article"] - comp["Nominal"]) / comp["Nominal"]).map(lambda x: f"{x:+.1f} %")
+    st.dataframe(comp.round(1), hide_index=True)
+    st.caption("Hint for sensor faults: the stored mass is known from the compressor (ṁ × fill time). "
+               "Check whether PT-101 agrees with P = mRT/V using TT-101.")
+    st.subheader("Telemetry from this test article")
+    embed_html(telemetry.console_html(res, fault.sensor), 660)
+    st.subheader("Your diagnosis")
+    opts = ["No fault (article is nominal)"] + [f.name for f in lv.FAULTS]
+    pick = st.radio("Most likely fault", opts, key="fd_pick")
+    if st.button("Submit diagnosis", type="primary", key="fd_submit"):
+        st.session_state.fd_answer = pick
+    if "fd_answer" in st.session_state:
+        if st.session_state.fd_answer == fault.name:
+            st.success(f"Correct: {fault.name}. {fault.symptom_hint}")
+            record("faults", fault.key)
+        else:
+            st.error(f"Not this time. The fault was **{fault.name}**. Signature: {fault.symptom_hint}")
+    st.progress(min(st.session_state.progress["faults"] / 2, 1.0),
+                text=f"Faults diagnosed: {st.session_state.progress['faults']} (2 needed, plus 2 missions)")
+
+
+def page_investigation():
+    page_header("Failure investigation", "LEVEL 3  //  LEAD ENGINEER  //  ROOT CAUSE AND CORRECTIVE ACTION")
+    if st.session_state.level < 3:
+        st.warning("Failure investigations open at Level 3 (Lead Engineer).")
+        return
+    titles = [i.title for i in lv.INVESTIGATIONS]
+    sel = st.selectbox("Incident report", titles, key="inv_sel")
+    inv = lv.INVESTIGATIONS[titles.index(sel)]
+    st.info(inv.report)
+    cfg = SimConfig()
+    inv.setup(cfg)
+    res = cached_run(cfg)
+    st.subheader("Reconstructed test data")
+    results_block(res, f"inv_{inv.key}", label=inv.key, mission=inv.title, show_3d=True)
+    st.subheader("Findings")
+    cause = st.radio("Root cause", inv.causes, key=f"inv_c_{inv.key}", index=None)
+    action = st.radio("Corrective action", inv.actions, key=f"inv_a_{inv.key}", index=None)
+    just = st.text_area("Defend your conclusion with numbers from the data (goes into the report)",
+                        key=f"inv_j_{inv.key}", height=90)
+    if st.button("Close investigation", type="primary", key=f"inv_b_{inv.key}"):
+        ok_c = cause == inv.causes[inv.correct]
+        ok_a = action == inv.actions[inv.correct_action]
+        if ok_c and ok_a and len(just.strip()) >= 40:
+            st.success("Investigation closed. " + inv.explanation)
+            record("investigations", inv.key)
+        elif ok_c and ok_a:
+            st.warning("Root cause and action are right, but a Lead Engineer must defend the decision: write at "
+                       "least a couple of sentences citing the data.")
+        else:
+            st.error("The review board does not accept these findings. Look again at the limit that was crossed "
+                     "first in the telemetry.")
+    st.progress(min(st.session_state.progress["investigations"] / 2, 1.0),
+                text=f"Investigations closed: {st.session_state.progress['investigations']} (2 needed, plus Mission 6)")
+
+
+def page_campaign():
+    page_header("Campaign planner", "LEVEL 4  //  MISSION DIRECTOR  //  BUDGET, SCHEDULE, RELIABILITY, TEAM")
+    if st.session_state.level < 4:
+        st.warning("The campaign planner opens at Level 4 (Mission Director).")
+        return
+    st.write("Plan a qualification campaign for the stand. Each firing is a full charge-hold-fire cycle with the "
+             "hardware you choose. The plan must deliver the total impulse inside the budget and schedule with the "
+             "required probability that no firing fails.")
+    c1, c2, c3 = st.columns(3)
+    target = c1.number_input("Campaign impulse target [N·s]", 1000.0, 100000.0, 8000.0, 500.0)
+    budget = c2.number_input("Budget [USD]", 1000.0, 200000.0, 15000.0, 1000.0)
+    hours = c3.number_input("Schedule available [h]", 1.0, 200.0, 24.0, 1.0)
+    rel_t = c1.slider("Required campaign reliability", 0.80, 0.999, 0.90, 0.005)
+    n = int(c2.number_input("Number of firings", 1, 200, 20))
+    crew = int(c3.slider("Crew size (technicians + test conductor)", 1, 8, 3,
+                         help="A larger crew turns the stand around faster but costs more per hour. "
+                              "Below 3 people the chance of a procedural error per firing triples."))
+    if "cp_cfg" not in st.session_state:
+        st.session_state.cp_cfg = lv.acceptance_test_config()
+    st.caption("Hardware and test sequence for one firing:")
+    cfg = build_controls(copy.deepcopy(st.session_state.cp_cfg), "cp")
+    if st.button("Evaluate campaign", type="primary", key="cp_run"):
+        with st.spinner("Simulating one firing and scaling to the campaign..."):
+            st.session_state.cp_out = lv.plan_campaign(cfg, n, crew, budget, target, hours, rel_t)
+            st.session_state.cp_cfg = cfg
+    if "cp_out" in st.session_state:
+        out = st.session_state.cp_out
+        if out["passed"]:
+            st.success(f"CAMPAIGN APPROVED - {out['impulse']:.0f} N·s for ${out['cost']:,.0f} "
+                       f"({out['impulse'] / out['cost']:.2f} N·s per dollar)")
+        else:
+            st.error("CAMPAIGN NOT APPROVED - at least one requirement is not met.")
+        st.dataframe(pd.DataFrame([{"Requirement": a, "Achieved": f"{b:,.3f}" if c_u == "" else f"{b:,.1f} {c_u}",
+                                    "Target": t, "Result": "PASS" if p else "FAIL"}
+                                   for a, b, t, p, c_u in out["checks"]]), hide_index=True)
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Time per firing", f"{out['per_firing_h']:.2f} h")
+        m2.metric("Turnaround (crew)", f"{out['turnaround_h']:.2f} h")
+        m3.metric("P(structural failure) / firing", f"{out['p_struct']:.1e}")
+        m4.metric("P(procedural error) / firing", f"{out['p_proc']:.2f}")
+        st.plotly_chart(viz.metric_bars({k: {"v": v} for k, v in out["breakdown"].items()},
+                                        [("v", "Cost breakdown [USD]")])[0], key="cp_cost")
+        st.caption("Reliability: strength is treated as normally distributed (COV 5 % metal, 8 % composite), so "
+                   "P_f = Φ((1/SF − 1)/COV) per firing; the campaign succeeds if no firing fails: R = (1 − P_f)^N.")
+        results_block(out["run"], "cp_viz", label="One firing", mission="Campaign firing", show_3d=False)
+
+
+def page_levels():
+    page_header("Levels and access", "ENGINEER PROGRESSION  //  TEST-STAND ACCESS RIGHTS")
+    p = st.session_state.progress
+    earned = lv.unlocked_level(p)
+    cols = st.columns(4)
+    for col, L in zip(cols, lv.LEVELS):
+        with col:
+            with st.container(border=True):
+                state = "CURRENT" if L.n == st.session_state.level else ("UNLOCKED" if L.n <= earned else "LOCKED")
+                st.markdown(f"**LEVEL {L.n}**  ·  {state}")
+                st.markdown(f"### {L.title}")
+                st.caption(f"Test-stand role: {L.role}")
+                st.write(L.summary)
+                st.markdown("\n".join(f"* {a}" for a in L.access))
+                if L.n < 4:
+                    st.caption("To reach the next level: " + L.unlock)
+    st.subheader("Your progress")
+    st.dataframe(pd.DataFrame([
+        {"Item": "Training challenges passed", "Count": p["training"], "Needed for": "Level 2 (3)"},
+        {"Item": "Faults diagnosed", "Count": p["faults"], "Needed for": "Level 3 (2)"},
+        {"Item": "Missions passed", "Count": p["missions"], "Needed for": "Level 3 (2)"},
+        {"Item": "Failure investigations closed", "Count": p["investigations"], "Needed for": "Level 4 (2)"},
+        {"Item": "Mission 6 composite tank passed", "Count": int(p["copv_passed"]), "Needed for": "Level 4 (1)"},
+    ]), hide_index=True)
+    st.subheader("Instructor feedback: where each item lives in the app")
+    st.dataframe(pd.DataFrame([
+        {"Requested": "Level 1 - Junior Engineer", "Implemented as": "Training page (4 thermo challenges), Observer access, hardware explorer"},
+        {"Requested": "Level 2 - Test Engineer", "Implemented as": "Fault diagnosis from telemetry (5 faults), Missions 1-4, Operator access"},
+        {"Requested": "Level 3 - Lead Engineer", "Implemented as": "Failure investigations IR-001 to IR-003, Missions 5-6, design authority, written justifications"},
+        {"Requested": "Level 4 - Mission Director", "Implemented as": "Campaign planner: budget, schedule, reliability, crew size; report sign-off"},
+        {"Requested": "Interactive 3D simulation", "Implemented as": "3D assembly, nozzle cutaway (Mach), tank cutaway (layers / stress)"},
+        {"Requested": "Real-time telemetry", "Implemented as": "Control-room console: 8 sensor channels with noise, alarm limits, annunciators, strip charts, event log"},
+        {"Requested": "Mission-based progression", "Implemented as": "Levels unlock from training, diagnoses, missions and investigations"},
+        {"Requested": "AI engineering tutor", "Implemented as": "Run analysis with equations + question box (Claude API if configured)"},
+        {"Requested": "Automated engineering reports", "Implemented as": "PDF test report: configuration, results, limit checks, plots, analysis, justification, sign-off"},
+        {"Requested": "Composite parts", "Implemented as": "Type III / IV COPVs: fibres, liners, winding angle, netting analysis, liner load share, service-temperature window, Mission 6"},
+    ]), hide_index=True)
+
+
 # =============================================================== router
+PAGE_FUNCS = {
+    "Overview": page_home, "Hardware explorer": page_hardware, "Training": page_training,
+    "Free play": page_free_play, "Fault diagnosis": page_faults, "Mission mode": page_missions,
+    "Failure investigation": page_investigation, "Campaign planner": page_campaign,
+    "Comparison mode": page_compare, "Validation lab": page_validation,
+    "Theory and assumptions": page_theory, "Levels and access": page_levels,
+}
 with st.sidebar:
     st.markdown("**TEST STAND // SIMULATOR**")
-    choice = st.radio("Navigate", PAGES, index=PAGES.index(st.session_state.page))
+    st.session_state.engineer = st.text_input("Engineer name", st.session_state.get("engineer", ""),
+                                              placeholder="for test reports")
+    earned = lv.unlocked_level(st.session_state.progress)
+    instructor = st.toggle("Instructor mode (all levels)", key="instructor",
+                           help="Unlocks every level for review and grading.")
+    top = 4 if instructor else earned
+    options = list(range(1, top + 1))
+    if st.session_state.level > top:
+        st.session_state.level = top
+    st.session_state.level = st.selectbox(
+        "Engineer level", options, index=options.index(st.session_state.level),
+        format_func=lambda n: f"Level {n} · {lv.LEVEL_BY_N[n].title}")
+    L = current_level()
+    st.caption(f"Test-stand access: **{L.role}**")
+    pages = [p for p in L.pages]
+    if st.session_state.page not in pages:
+        st.session_state.page = pages[0]
+    choice = st.radio("Navigate", pages, index=pages.index(st.session_state.page))
     if choice != st.session_state.page:
         st.session_state.page = choice
         st.rerun()
+    if L.n < 4 and not instructor:
+        st.caption(f"Next level: {L.unlock}")
     st.markdown("---")
     st.caption("C-101 compressor (SSSF) → V-101 run tank (transient) → N-101 C-D nozzle (SSSF)")
     st.caption("AME 310 · Engineering Thermodynamics I")
 
-{
-    PAGES[0]: page_home, PAGES[1]: page_free_play, PAGES[2]: page_missions,
-    PAGES[3]: page_compare, PAGES[4]: page_validation, PAGES[5]: page_theory,
-}[st.session_state.page]()
+PAGE_FUNCS[st.session_state.page]()

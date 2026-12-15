@@ -6,6 +6,19 @@ AME 310 Engineering Thermodynamics I final project (Part F: SSSF devices combine
 Atmosphere → Multistage compressor (SSSF) → Pressure vessel (transient CV) → C-D nozzle (SSSF) → Thrust
 ```
 
+## Version 2 (instructor feedback)
+
+- **Composite parts**: Type III (metal liner + carbon overwrap) and Type IV (polymer liner) COPVs with
+  netting analysis, liner load sharing, burst factor and the composite service-temperature window.
+- **Realistic 3D hardware** (`viz3d.py`): stand assembly, nozzle cutaway coloured by Mach number,
+  tank cutaway showing liner, hoop and helical plies.
+- **Engineer levels** (`levels.py`): Junior Engineer → Test Engineer → Lead Engineer → Mission Director,
+  each with its own test-stand access, plus training, fault diagnosis, failure investigations and a
+  campaign planner (budget, schedule, reliability, crew).
+- **Real-time telemetry** (`telemetry.py`), **engineering tutor** (`tutor.py`), **automated PDF test
+  reports** (`report.py`), and Mission 6 (composite flight tank).
+- Version 1 is preserved on the `v1-backup` branch.
+
 ## Run it
 
 ```bash
@@ -33,6 +46,11 @@ python investigations.py       # regenerates the report figures in figures/
 | `validation.py` | Checks against tables, exact solutions, conservation laws and solver settings |
 | `missions.py` | Five engineering missions with criteria-based scoring |
 | `viz.py` | Animated system diagram (SVG) and Plotly charts |
+| `viz3d.py` | 3D hardware: assembly, nozzle and tank cutaways |
+| `levels.py` | Engineer levels, access rights, training, faults, investigations, campaign planner |
+| `telemetry.py` | Control-room telemetry console (sensor noise, alarms, strip charts) |
+| `tutor.py` | Engineering tutor (run analysis + optional Claude API) |
+| `report.py` | Automated PDF engineering test report |
 | `app.py` | Streamlit interface: main menu, free play, missions, comparison, validation, theory |
 | `investigations.py` | The five parametric studies used in the report |
 | `tests/test_model.py` | Automated tests |

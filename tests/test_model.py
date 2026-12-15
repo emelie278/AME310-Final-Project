@@ -56,3 +56,36 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("PASS", name)
+
+
+# ------------------------------------------------------------------ composite vessels (v2)
+def test_type1_unchanged_by_composite_model():
+    from thermo.vessel import VesselSettings
+    v = VesselSettings()
+    st = v.stresses(200e5)
+    assert abs(st["hoop"] - 200e5 * 0.06 / 0.006) < 1e-6
+    assert abs(v.max_pressure(1.5) / 1e5 - 212.4) < 0.5
+
+
+def test_netting_fibre_stress_and_load_share():
+    from thermo.vessel import VesselSettings
+    v4 = VesselSettings(construction="Type IV - polymer liner + fibre overwrap", t=0.003, t_comp=0.004)
+    assert v4.liner_share() == 0.0
+    assert abs(v4.stresses(100e5)["fiber_stress"] - 1.5 * 100e5 * 0.06 / 0.004) < 1e-3
+    for a in (5.0, 15.0, 40.0):
+        v4.helix_deg = a
+        sp = v4.ply_split
+        assert abs(sp["hoop"] + sp["helical"] - 1.0) < 1e-12
+    v3 = VesselSettings(construction="Type III - metal liner + fibre overwrap", t=0.002, t_comp=0.004)
+    assert 0.0 < v3.liner_share() < 1.0
+
+
+def test_composite_run_conserves_mass_and_energy():
+    from thermo.simulation import SimConfig, simulate
+    c = SimConfig(P_init=101_325.0, P_cutoff=150e5, t_fire=200.0, t_end=400.0)
+    c.compressor.stages, c.compressor.intercool, c.compressor.aftercool = 5, True, True
+    c.vessel.construction = "Type III - metal liner + fibre overwrap"
+    c.vessel.t, c.vessel.t_comp = 0.002, 0.004
+    r = simulate(c)
+    assert r["validation"]["mass_residual_rel"] < 1e-10
+    assert r["validation"]["energy_residual_rel"] < 1e-10
