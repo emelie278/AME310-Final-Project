@@ -26,6 +26,7 @@ from missions import MISSIONS, MISSION_BY_KEY, evaluate
 import validation
 import viz
 import viz3d
+import viz_three
 import levels as lv
 import telemetry
 import tutor
@@ -343,8 +344,10 @@ def hardware_3d(res, key, idx=None):
     state = viz.state_at(res, idx)
     state["thrust_frac"] = state["thrust"] / max(res["thrust"].max(), 1e-9)
     cfg = res["config"]
-    st.caption(f"t = {state['t']:.2f} s  |  {state['phase']}  |  drag to rotate, scroll to zoom, double-click to reset")
-    st.plotly_chart(viz3d.assembly_figure(cfg, state), key=f"{key}_asm")
+    st.caption(f"t = {state['t']:.2f} s  |  {state['phase']}  |  drag to rotate, scroll to zoom, right-drag to pan. "
+               "Use the buttons for close-ups and the tank cutaway.")
+    embed_html(viz_three.scene_html(cfg, state, height=560, P_max=float(res["P"].max())), 570)
+    st.markdown("**Engineering views**: flow and stress fields")
     c1, c2 = st.columns(2)
     with c1:
         mode = st.radio("Tank colouring", ["appearance", "stress"], horizontal=True, key=f"{key}_tcm",
@@ -435,8 +438,8 @@ def page_home():
     i = int(np.argmax(res["thrust"]))
     state = viz.state_at(res, i)
     state["thrust_frac"] = 1.0
-    st.plotly_chart(viz3d.assembly_figure(demo, state, height=470), key="home_asm")
-    st.caption("Type III COPV demonstration run at peak thrust. Drag to rotate.")
+    embed_html(viz_three.scene_html(demo, state, height=520, P_max=float(res["P"].max())), 530)
+    st.caption("Type III COPV demonstration run at peak thrust. Drag to rotate; try the Cutaway and Nozzle buttons.")
     st.subheader(f"You are Level {lvl.n}: {lvl.title} ({lvl.role} access)")
     st.write(lvl.summary)
     cols = st.columns(4)
@@ -777,24 +780,39 @@ def page_hardware():
 
 def page_training():
     page_header("Training", "LEVEL 1  //  JUNIOR ENGINEER  //  BASIC THERMODYNAMICS CHALLENGES")
-    st.write("Answer each question with a number. Answers within 3 % pass. After an attempt, the worked solution "
-             "appears so you can learn from it. Passing 3 of 4 unlocks **Level 2 - Test Engineer**.")
+    st.write("Answer each question with a number. Answers within 3 % pass. A wrong answer tells you whether you are "
+             "high or low and unlocks one more hint; the worked solution only appears once you have solved it. "
+             "Passing 3 of 4 unlocks **Level 2 - Test Engineer**.")
     for ch in lv.training_challenges():
         with st.container(border=True):
             st.markdown(f"**{ch.title}**")
             st.write(ch.question)
             c1, c2 = st.columns([2, 1])
             val = c1.number_input(f"Your answer [{ch.unit}]", value=None, key=f"tr_{ch.key}", format="%.3f")
-            if c2.button("Check", key=f"trb_{ch.key}"):
-                st.session_state[f"tr_done_{ch.key}"] = val
-            if f"tr_done_{ch.key}" in st.session_state:
-                v = st.session_state[f"tr_done_{ch.key}"]
-                if v is not None and abs(v - ch.answer) <= ch.tol * abs(ch.answer):
-                    st.success(f"Correct: {ch.answer:.4g} {ch.unit}")
+            tries_key = f"tr_tries_{ch.key}"
+            solved = ch.key in st.session_state.solved.get("training", set())
+            if c2.button("Check", key=f"trb_{ch.key}", disabled=solved):
+                if val is None:
+                    st.session_state[f"tr_msg_{ch.key}"] = "empty"
+                elif abs(val - ch.answer) <= ch.tol * abs(ch.answer):
                     record("training", ch.key)
+                    solved = True
+                    st.session_state[f"tr_msg_{ch.key}"] = "correct"
                 else:
-                    st.error("Not quite. Check the worked solution.")
-                st.markdown("Worked solution: " + ch.solution)
+                    st.session_state[tries_key] = st.session_state.get(tries_key, 0) + 1
+                    st.session_state[f"tr_msg_{ch.key}"] = "high" if val > ch.answer else "low"
+            msg = st.session_state.get(f"tr_msg_{ch.key}")
+            tries = st.session_state.get(tries_key, 0)
+            if solved:
+                st.success(f"Correct. Attempts needed: {tries + 1}.")
+                with st.expander("Worked solution"):
+                    st.markdown(ch.solution)
+            elif msg == "empty":
+                st.warning("Enter a number first.")
+            elif msg in ("high", "low"):
+                st.error(f"Not quite: your answer is too {msg}. Try again (attempt {tries}).")
+                for h in ch.hints[:min(tries, len(ch.hints))]:
+                    st.info("Hint: " + h)
     st.progress(min(st.session_state.progress["training"] / 3, 1.0),
                 text=f"Training challenges passed: {st.session_state.progress['training']} / 4 (3 needed)")
 
@@ -845,7 +863,12 @@ def page_faults():
             st.success(f"Correct: {fault.name}. {fault.symptom_hint}")
             record("faults", fault.key)
         else:
-            st.error(f"Not this time. The fault was **{fault.name}**. Signature: {fault.symptom_hint}")
+            wrong = \
+                next((f for f in lv.FAULTS if f.name == st.session_state.fd_answer), None)
+            why = (f" If it were *{wrong.name.lower()}*, you would expect: {wrong.symptom_hint.lower()} "
+                   "Does the telemetry show that?") if wrong else (
+                " Compare each reading with the nominal reference: something on this article is off.")
+            st.error("Not correct." + why + " Look at the data again and resubmit.")
     st.progress(min(st.session_state.progress["faults"] / 2, 1.0),
                 text=f"Faults diagnosed: {st.session_state.progress['faults']} (2 needed, plus 2 missions)")
 

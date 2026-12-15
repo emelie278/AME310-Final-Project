@@ -108,6 +108,7 @@ class Challenge:
     answer: float
     unit: str
     solution: str
+    hints: tuple = ()
     tol: float = 0.03
 
 
@@ -127,26 +128,38 @@ def training_challenges():
                   f"V-101 has an internal volume of {V * 1e3:.2f} L. It holds nitrogen (R = {g.R:.1f} J/kg·K) "
                   "at 150 bar and 293.15 K. What mass of nitrogen is stored, in grams?",
                   m * 1e3, "g",
-                  f"Ideal gas: m = PV/(RT) = (150×10⁵ Pa)({V:.5f} m³)/({g.R:.1f}×293.15) = **{m * 1e3:.0f} g**."),
+                  f"Ideal gas: m = PV/(RT) = (150×10⁵ Pa)({V:.5f} m³)/({g.R:.1f}×293.15) = **{m * 1e3:.0f} g**.",
+                  ("Which equation of state relates P, V, T and mass for an ideal gas?",
+                   "Use P V = m R T and solve for m. Keep everything in SI units.",
+                   "Convert bar to Pa (1 bar = 10⁵ Pa) and litres to m³ (1 L = 10⁻³ m³); the result comes out in kg.")),
         Challenge("choked", "2. Choked mass flow through the nozzle",
                   "The tank above is opened through a 4.0 mm diameter throat (Cd = 1). The throat is choked. "
                   f"With k = {g.k:.3f}, find the mass flow rate in g/s at the instant the valve opens.",
                   mdot * 1e3, "g/s",
                   f"ṁ = Γ A* P₀/√(RT₀), Γ = √k (2/(k+1))^((k+1)/(2(k−1))) = {Gam:.4f}, "
-                  f"A* = {At * 1e6:.3f} mm². ṁ = **{mdot * 1e3:.0f} g/s**. It depends only on the tank state."),
+                  f"A* = {At * 1e6:.3f} mm². ṁ = **{mdot * 1e3:.0f} g/s**. It depends only on the tank state.",
+                  ("When the throat is choked, the mass flow depends only on the stagnation (tank) state and the throat area.",
+                   "Use ṁ = Γ A* P₀ / √(R T₀) with Γ = √k · (2/(k+1))^((k+1)/(2(k−1))).",
+                   "A* = π d²/4 with d in metres; P₀ in Pa. The result is in kg/s.")),
         Challenge("compressor", "3. Single-stage compressor discharge",
                   "A single compressor stage takes nitrogen at 293.15 K and compresses it with a pressure ratio "
                   "of 10 and an isentropic efficiency of 0.75. What is the actual discharge temperature in K?",
                   T2, "K",
                   f"T₂s = T₁ r^((k−1)/k) = {T2s:.1f} K; T₂ = T₁ + (T₂s − T₁)/η = **{T2:.0f} K**. "
-                  "This is why the stand needs several intercooled stages to reach 200 bar under the 450 K limit."),
+                  "This is why the stand needs several intercooled stages to reach 200 bar under the 450 K limit.",
+                  ("Start from the ideal (isentropic) compression, then account for the inefficiency.",
+                   "Isentropic: T₂s = T₁ · r^((k−1)/k). Efficiency is defined on the temperature rise.",
+                   "η = (T₂s − T₁)/(T₂ − T₁): the actual temperature rise is larger than the ideal one.")),
         Challenge("filling", "4. Filling an evacuated tank",
                   "An evacuated, insulated rigid tank is filled from a line at 300 K until the valve closes. "
                   "Treating nitrogen as an ideal gas with constant specific heats, what is the final gas "
                   "temperature in K?",
                   Tfill, "K",
                   f"Transient first law with m₁ = 0: m₂u₂ = m₂h_in → c_v T₂ = c_p T_in → T₂ = k·T_in = **{Tfill:.0f} K**. "
-                  "The flow work Pv of the entering gas becomes internal energy."),
+                  "The flow work Pv of the entering gas becomes internal energy.",
+                  ("Write the transient first law for the tank: no work, no heat, one inlet, initially empty.",
+                   "With m₁ = 0 the energy balance reduces to m₂u₂ = m₂h_in. Which property carries energy in with the flow?",
+                   "Express u and h with constant specific heats: u = c_v T, h = c_p T.")),
     ]
 
 
