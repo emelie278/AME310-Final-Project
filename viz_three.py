@@ -38,8 +38,10 @@ def scene_payload(cfg, state, P_max=None):
                     material=v.material, fiber=v.fiber, helix=v.helix_deg,
                     hoop=v.ply_split["hoop"] if v.is_composite else 0.0, liner=v.liner.name,
                     util=float(v.SF_min / sf) if np.isfinite(sf) and sf > 0 else 0.0, sf_req=v.SF_min,
-                    sf=float(sf) if np.isfinite(sf) else 999.0),
-        comp=dict(stages=comp.stages, intercool=bool(comp.intercool and comp.stages > 1),
+                    sf=float(sf) if np.isfinite(sf) else 999.0,
+                    mawp=float(v.max_pressure(v.SF_min) / 1e5), Tmin=v.T_service_min - 273.15,
+                    Tmax=v.T_service_max - 273.15, mass=float(v.wall_mass), vol=float(v.volume * 1e3)),
+        gas=cfg.gas.split(' (')[0], comp=dict(stages=comp.stages, intercool=bool(comp.intercool and comp.stages > 1),
                   aftercool=bool(comp.aftercool)),
         nozzle=dict(x=[float(a) for a in (xn - xn[0])], r=[float(b) for b in rn], eps=noz.eps,
                     dt=noz.d_throat),
@@ -88,6 +90,7 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {CSS2DRenderer, CSS2DObject} from 'three/addons/renderers/CSS2DRenderer.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 const D = __DATA__;
 const wrap = document.getElementById('wrap');
 const W = () => wrap.clientWidth, H = () => wrap.clientHeight;
@@ -97,8 +100,8 @@ const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
 renderer.setSize(W(), H());
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.15;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.localClippingEnabled = true;
@@ -127,6 +130,8 @@ Object.assign(sun.shadow.camera, {left:-3, right:3, top:3, bottom:-3, near:0.5, 
 scene.add(sun);
 const rim = new THREE.DirectionalLight(0x9fc5ff, 0.6); rim.position.set(-3, 2, -3); scene.add(rim);
 
+// bevelled boxes: real parts never have razor-sharp edges, and the highlight on a bevel reads as metal
+const BOX = (a, b, c) => { const r = Math.min(a, b, c) * 0.18; return r < 4e-4 ? new THREE.BoxGeometry(a, b, c) : new RoundedBoxGeometry(a, b, c, 2, r); };
 // ------------------------------------------------------------------ procedural textures
 function canvasTex(w, h, draw, repeat=[1,1], srgb=true){
   const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
@@ -135,7 +140,31 @@ function canvasTex(w, h, draw, repeat=[1,1], srgb=true){
 }
 function noise(g,w,h,base,amp,n=9000,sz=2){ g.fillStyle=base; g.fillRect(0,0,w,h);
   for(let i=0;i<n;i++){ const v=Math.random()*amp|0; g.fillStyle=`rgba(${v},${v},${v},0.06)`; g.fillRect(Math.random()*w,Math.random()*h,sz,sz);} }
+// normal map from a grey-scale height canvas (Sobel), so surfaces catch light like real texture
+function normalTex(w, h, drawHeight, strength=2.0, repeat=[1,1]){
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); drawHeight(g, w, h);
+  const src = g.getImageData(0,0,w,h).data, out = g.createImageData(w,h), o = out.data;
+  const H = (x,y) => src[(((y+h)%h)*w + ((x+w)%w))*4] / 255;
+  for (let y=0;y<h;y++) for (let x=0;x<w;x++){
+    const dx = (H(x+1,y) - H(x-1,y)) * strength, dy = (H(x,y+1) - H(x,y-1)) * strength;
+    const n = new THREE.Vector3(-dx, -dy, 1).normalize(), i = (y*w + x)*4;
+    o[i] = (n.x*0.5+0.5)*255; o[i+1] = (n.y*0.5+0.5)*255; o[i+2] = (n.z*0.5+0.5)*255; o[i+3] = 255; }
+  g.putImageData(out,0,0);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(...repeat); t.anisotropy = 8; return t;
+}
+const brushedN = normalTex(256, 64, (g,w,h)=>{ g.fillStyle='#808080'; g.fillRect(0,0,w,h);
+  for(let i=0;i<900;i++){ const v=100+Math.random()*80|0; g.strokeStyle=`rgb(${v},${v},${v})`; g.beginPath(); const y=Math.random()*h; g.moveTo(0,y); g.lineTo(w,y); g.stroke(); }}, 0.6, [1,4]);
+const castN = normalTex(256, 256, (g,w,h)=>{ g.fillStyle='#808080'; g.fillRect(0,0,w,h);
+  for(let i=0;i<5000;i++){ const v=90+Math.random()*80|0; g.fillStyle=`rgb(${v},${v},${v})`; g.beginPath(); g.arc(Math.random()*w,Math.random()*h,Math.random()*2.2,0,7); g.fill(); }}, 1.6, [3,3]);
+const concreteN = normalTex(512, 512, (g,w,h)=>{ g.fillStyle='#808080'; g.fillRect(0,0,w,h);
+  for(let i=0;i<9000;i++){ const v=60+Math.random()*120|0; g.fillStyle=`rgb(${v},${v},${v})`; g.beginPath(); g.arc(Math.random()*w,Math.random()*h,Math.random()*1.8,0,7); g.fill(); }
+  g.strokeStyle='#303030'; g.lineWidth=4; for(let k=0;k<=4;k++){ g.beginPath(); g.moveTo(0,k*w/4); g.lineTo(w,k*w/4); g.stroke(); g.beginPath(); g.moveTo(k*w/4,0); g.lineTo(k*w/4,h); g.stroke(); }}, 2.5, [6,6]);
+const weaveN = normalTex(256, 256, (g,w,h)=>{ const n=16, s=w/n;
+  for(let i=0;i<n;i++) for(let j=0;j<n;j++){ const warp=((i+j)>>1)%2===0; const grd = warp ? g.createLinearGradient(i*s,j*s,i*s,j*s+s) : g.createLinearGradient(i*s,j*s,i*s+s,j*s);
+    grd.addColorStop(0,'#404040'); grd.addColorStop(0.5,'#c8c8c8'); grd.addColorStop(1,'#404040'); g.fillStyle=grd; g.fillRect(i*s,j*s,s,s); }}, 1.2, [6,2]);
 const concrete = canvasTex(512,512,(g,w,h)=>{ noise(g,w,h,'#3a3d41',255,26000,3);
+  for(let i=0;i<14;i++){ const x=Math.random()*w, y=Math.random()*h, r=20+Math.random()*70;
+    const gr=g.createRadialGradient(x,y,0,x,y,r); gr.addColorStop(0,'rgba(20,18,15,.28)'); gr.addColorStop(1,'rgba(20,18,15,0)'); g.fillStyle=gr; g.fillRect(x-r,y-r,2*r,2*r); }
   g.strokeStyle='rgba(0,0,0,.35)'; g.lineWidth=3; for(let k=0;k<=4;k++){ g.beginPath(); g.moveTo(0,k*w/4); g.lineTo(w,k*w/4); g.stroke(); g.beginPath(); g.moveTo(k*w/4,0); g.lineTo(k*w/4,h); g.stroke(); }}, [6,6]);
 const brushed = canvasTex(512,64,(g,w,h)=>{ g.fillStyle='#808080'; g.fillRect(0,0,w,h);
   for(let i=0;i<1400;i++){ const v=110+Math.random()*60|0; g.strokeStyle=`rgba(${v},${v},${v},.35)`; g.beginPath(); const y=Math.random()*h; g.moveTo(0,y); g.lineTo(w,y+Math.random()*2-1); g.stroke(); }}, [1,4], false);
@@ -159,15 +188,15 @@ const carbonRough = canvasTex(256,256,(g,w,h)=>noise(g,w,h,'#5a5a5a',255,8000,2)
 
 // ------------------------------------------------------------------ materials
 const M = {
-  stainless: new THREE.MeshPhysicalMaterial({color:0xc9ced4, metalness:1, roughness:0.22, roughnessMap:brushed}),
+  stainless: new THREE.MeshPhysicalMaterial({color:0xc9ced4, metalness:1, roughness:0.22, roughnessMap:brushed, normalMap:brushedN, normalScale:new THREE.Vector2(0.35,0.35)}),
   polished: new THREE.MeshPhysicalMaterial({color:0xe3e6ea, metalness:1, roughness:0.08}),
-  alu: new THREE.MeshPhysicalMaterial({color:0xbfc5cc, metalness:1, roughness:0.38, roughnessMap:brushed}),
-  steel: new THREE.MeshPhysicalMaterial({color:0x8d949c, metalness:1, roughness:0.42, roughnessMap:brushed}),
+  alu: new THREE.MeshPhysicalMaterial({color:0xbfc5cc, metalness:1, roughness:0.38, roughnessMap:brushed, normalMap:brushedN, normalScale:new THREE.Vector2(0.5,0.5)}),
+  steel: new THREE.MeshPhysicalMaterial({color:0x8d949c, metalness:1, roughness:0.42, roughnessMap:brushed, normalMap:brushedN, normalScale:new THREE.Vector2(0.5,0.5)}),
   ti: new THREE.MeshPhysicalMaterial({color:0x9c98a8, metalness:1, roughness:0.35, roughnessMap:brushed}),
-  paintFrame: new THREE.MeshPhysicalMaterial({color:0x2b3a4a, metalness:0.35, roughness:0.55, clearcoat:0.3}),
+  paintFrame: new THREE.MeshPhysicalMaterial({color:0x2b3a4a, metalness:0.35, roughness:0.55, clearcoat:0.3, normalMap:castN, normalScale:new THREE.Vector2(0.15,0.15)}),
   paintYellow: new THREE.MeshPhysicalMaterial({color:0xd6a419, metalness:0.2, roughness:0.5, clearcoat:0.4}),
   paintMotor: new THREE.MeshPhysicalMaterial({color:0x1f4f86, metalness:0.3, roughness:0.45, clearcoat:0.6}),
-  castIron: new THREE.MeshPhysicalMaterial({color:0x3d4247, metalness:0.7, roughness:0.7}),
+  castIron: new THREE.MeshPhysicalMaterial({color:0x3d4247, metalness:0.7, roughness:0.7, normalMap:castN}),
   rubber: new THREE.MeshPhysicalMaterial({color:0x111214, metalness:0, roughness:0.9}),
   brass: new THREE.MeshPhysicalMaterial({color:0xc9a24a, metalness:1, roughness:0.3}),
   copper: new THREE.MeshPhysicalMaterial({color:0xc4774a, metalness:1, roughness:0.32}),
@@ -176,13 +205,14 @@ const M = {
   glass: new THREE.MeshPhysicalMaterial({color:0xffffff, metalness:0, roughness:0.05, transmission:0.9, transparent:true, opacity:0.35}),
   ledG: new THREE.MeshStandardMaterial({color:0x0a3, emissive:0x22c55e, emissiveIntensity:2.2}),
   ledR: new THREE.MeshStandardMaterial({color:0x300, emissive:0xff3030, emissiveIntensity:2.2}),
-  floor: new THREE.MeshStandardMaterial({map:concrete, roughness:0.92, metalness:0}),
+  floor: new THREE.MeshStandardMaterial({map:concrete, roughness:0.92, metalness:0, normalMap:concreteN, normalScale:new THREE.Vector2(0.6,0.6)}),
 };
 const metalFor = n => n.includes('Steel') ? M.steel : (n.includes('Titanium') ? M.ti : M.alu);
 function fiberMat(name){
   if (name.includes('Aramid')) return new THREE.MeshPhysicalMaterial({color:0xd8b23a, roughness:0.5, clearcoat:1, clearcoatRoughness:0.08, map:carbonTex(D.vessel.helix), side:THREE.DoubleSide});
   if (name.includes('glass')) return new THREE.MeshPhysicalMaterial({color:0xb8c9bd, roughness:0.35, clearcoat:1, clearcoatRoughness:0.05, transmission:0.15, map:carbonTex(D.vessel.helix), side:THREE.DoubleSide});
   return new THREE.MeshPhysicalMaterial({color:0xffffff, metalness:0.25, roughness:0.38, roughnessMap:carbonRough,
+    normalMap:weaveN, normalScale:new THREE.Vector2(0.45,0.45),
     clearcoat:1, clearcoatRoughness:0.06, map:carbonTex(D.vessel.helix), side:THREE.DoubleSide});
 }
 const shade = o => { o.traverse(c=>{ if(c.isMesh){ c.castShadow = true; c.receiveShadow = true; }}); return o; };
@@ -213,8 +243,8 @@ const x0 = 0.0;                           // tank starts at x = 0
 
 // floor and test cell
 const floor = mesh(new THREE.PlaneGeometry(14, 14), M.floor, [0.3, 0, 0], [-Math.PI/2, 0, 0]); floor.castShadow = false; scene.add(floor);
-const wall = mesh(new THREE.BoxGeometry(5.2, 1.8, 0.2), new THREE.MeshStandardMaterial({map:concrete, roughness:0.95, color:0x8a8f96}), [0.4, 0.9, -1.15]); scene.add(wall);
-for (let k=-2;k<=3;k++) scene.add(mesh(new THREE.BoxGeometry(0.02, 1.8, 0.01), M.black, [0.4 + k*0.85, 0.9, -1.04]));
+const wall = mesh(BOX(5.2, 1.8, 0.2), new THREE.MeshStandardMaterial({map:concrete, roughness:0.95, color:0x8a8f96}), [0.4, 0.9, -1.15]); scene.add(wall);
+for (let k=-2;k<=3;k++) scene.add(mesh(BOX(0.02, 1.8, 0.01), M.black, [0.4 + k*0.85, 0.9, -1.04]));
 // safety stripes on the floor around the stand
 const stripe = canvasTex(256,32,(g,w,h)=>{ g.fillStyle='#d6a419'; g.fillRect(0,0,w,h); g.fillStyle='#111'; for(let i=-2;i<12;i++){ g.beginPath(); g.moveTo(i*28,0); g.lineTo(i*28+14,0); g.lineTo(i*28-2,h); g.lineTo(i*28-16,h); g.fill(); }}, [8,1]);
 [[-1.3, 0.62],[ -1.3,-0.62]].forEach(([x,z])=>{ const s = mesh(new THREE.PlaneGeometry(Ltank+2.4, 0.06), new THREE.MeshStandardMaterial({map:stripe, roughness:0.8}), [x + (Ltank+2.4)/2 - 0.25, 0.002, z], [-Math.PI/2,0,0]); s.castShadow=false; scene.add(s); });
@@ -228,7 +258,7 @@ function ibeam(len, h=0.08, b=0.06, tw=0.006, tf=0.009){
 }
 const skidX0 = -0.95, skidLen = Ltank + 1.55;
 [-0.22, 0.22].forEach(z=>scene.add(mesh(ibeam(skidLen), M.paintFrame, [skidX0, 0.04, z])));
-for (let k=0;k<6;k++) scene.add(mesh(new THREE.BoxGeometry(0.05, 0.05, 0.44), M.paintFrame, [skidX0 + 0.05 + k*(skidLen-0.1)/5, 0.045, 0]));
+for (let k=0;k<6;k++) scene.add(mesh(BOX(0.05, 0.05, 0.44), M.paintFrame, [skidX0 + 0.05 + k*(skidLen-0.1)/5, 0.045, 0]));
 // leveling feet
 [[skidX0+0.05,-0.22],[skidX0+0.05,0.22],[skidX0+skidLen-0.05,-0.22],[skidX0+skidLen-0.05,0.22]].forEach(([x,z])=>{ scene.add(cyl(0.022,0.012,M.rubber,[x,0.006,z])); });
 
@@ -273,8 +303,8 @@ scene.add(tank);
 [x0 + Ro + 0.18*V.L, x0 + Ro + 0.82*V.L].forEach(x=>{
   const strap = mesh(new THREE.TorusGeometry(Ro + 0.004, 0.004, 12, 96), M.stainless, [x, zc, 0], [0, Math.PI/2, 0]); scene.add(strap);
   scene.add(mesh(new THREE.TorusGeometry(Ro + 0.0015, 0.0035, 8, 96, Math.PI), M.rubber, [x, zc, 0], [Math.PI, Math.PI/2, 0]));
-  scene.add(mesh(new THREE.BoxGeometry(0.05, zc - 0.55*Ro - 0.07, 1.6*Ro), M.paintYellow, [x, (zc - 0.55*Ro + 0.07)/2 + 0.0, 0]));
-  scene.add(mesh(new THREE.BoxGeometry(0.07, 0.012, 1.9*Ro), M.paintFrame, [x, 0.088, 0]));
+  scene.add(mesh(BOX(0.05, zc - 0.55*Ro - 0.07, 1.6*Ro), M.paintYellow, [x, (zc - 0.55*Ro + 0.07)/2 + 0.0, 0]));
+  scene.add(mesh(BOX(0.07, 0.012, 1.9*Ro), M.paintFrame, [x, 0.088, 0]));
   [-1,1].forEach(s=>scene.add(cyl(0.006, 0.02, M.steel, [x, zc - 0.55*Ro + 0.004, s*0.85*Ro])));
 });
 // instrumentation on the tank: PT-101 transducer and TT-101 thermocouple
@@ -289,21 +319,21 @@ const tc = pipe([[xTT, zc+Ro+0.072, 0],[xTT+0.02, zc+Ro+0.1, -0.02],[xTT+0.05, z
 
 // ------------------------------------------------------------------ compressor skid (C-101)
 const xc = -0.62;
-scene.add(mesh(new THREE.BoxGeometry(0.5, 0.03, 0.4), M.paintFrame, [xc, 0.1, 0]));
+scene.add(mesh(BOX(0.5, 0.03, 0.4), M.paintFrame, [xc, 0.1, 0]));
 // TEFC motor: finned body, fan cowl, end bell, terminal box
 const motor = new THREE.Group();
 motor.add(cyl(0.075, 0.18, M.paintMotor, [0,0,0], 'x', 64));
-for (let k=0;k<24;k++){ const a = k/24*Math.PI*2; const fin = mesh(new THREE.BoxGeometry(0.17, 0.012, 0.003), M.paintMotor, [0, 0.08*Math.sin(a), 0.08*Math.cos(a)], [a, 0, 0]); motor.add(fin); }
+for (let k=0;k<24;k++){ const a = k/24*Math.PI*2; const fin = mesh(BOX(0.17, 0.012, 0.003), M.paintMotor, [0, 0.08*Math.sin(a), 0.08*Math.cos(a)], [a, 0, 0]); motor.add(fin); }
 motor.add(cyl(0.083, 0.05, M.black, [-0.115,0,0], 'x', 64));
-for (let k=0;k<10;k++) motor.add(mesh(new THREE.BoxGeometry(0.002, 0.12, 0.006), M.castIron, [-0.141, 0, -0.055 + k*0.012]));
+for (let k=0;k<10;k++) motor.add(mesh(BOX(0.002, 0.12, 0.006), M.castIron, [-0.141, 0, -0.055 + k*0.012]));
 motor.add(cyl(0.06, 0.02, M.paintMotor, [0.1,0,0], 'x', 48));
-motor.add(mesh(new THREE.BoxGeometry(0.06, 0.04, 0.06), M.paintMotor, [0.0, 0.095, 0]));
-[-1,1].forEach(s=>motor.add(mesh(new THREE.BoxGeometry(0.13, 0.025, 0.03), M.castIron, [0, -0.075, s*0.06])));
+motor.add(mesh(BOX(0.06, 0.04, 0.06), M.paintMotor, [0.0, 0.095, 0]));
+[-1,1].forEach(s=>motor.add(mesh(BOX(0.13, 0.025, 0.03), M.castIron, [0, -0.075, s*0.06])));
 motor.position.set(xc - 0.13, 0.215, 0); scene.add(shade(motor));
 // coupling guard
 scene.add(mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.06, 32, 1, true, 0, Math.PI*1.2), M.paintYellow, [xc - 0.0, 0.215, 0], [0,0,Math.PI/2]));
 // crankcase + finned stage cylinders
-scene.add(mesh(new THREE.BoxGeometry(0.15, 0.1, 0.14), M.castIron, [xc + 0.11, 0.165, 0]));
+scene.add(mesh(BOX(0.15, 0.1, 0.14), M.castIron, [xc + 0.11, 0.165, 0]));
 const nst = Math.min(D.comp.stages, 6);
 const rotor = new THREE.Group();
 for (let i=0;i<nst;i++){
@@ -323,8 +353,8 @@ if (D.comp.intercool){
 }
 if (D.comp.aftercool){
   const af = new THREE.Group();
-  af.add(mesh(new THREE.BoxGeometry(0.16, 0.12, 0.02), M.black));
-  for (let k=0;k<26;k++) af.add(mesh(new THREE.BoxGeometry(0.0012, 0.115, 0.03), M.alu, [-0.075 + k*0.006, 0, 0]));
+  af.add(mesh(BOX(0.16, 0.12, 0.02), M.black));
+  for (let k=0;k<26;k++) af.add(mesh(BOX(0.0012, 0.115, 0.03), M.alu, [-0.075 + k*0.006, 0, 0]));
   af.position.set(xc + 0.1, 0.24, 0.16); scene.add(shade(af));
 }
 // pressure gauge on the discharge, dial drawn from PT-101
@@ -351,15 +381,31 @@ gauge.position.set(-0.26, zc + 0.1, 0.03); scene.add(shade(gauge));
 
 // ------------------------------------------------------------------ lines and valves
 const flowMat = M.stainless.clone(); flowMat.emissive = new THREE.Color(0x38bdf8); flowMat.emissiveIntensity = 0.0;
-const fillLine = pipe([[xc+0.11, 0.33, 0],[xc+0.11, 0.38, 0],[-0.26, 0.38, 0],[-0.26, zc, 0],[x0 - 0.03, zc, 0]], 0.006, S.charging ? flowMat : M.stainless);
+// braided stainless flex hose from the compressor discharge, then hard 316 tubing to the tank
+const braid = canvasTex(128,128,(g,w,h)=>{ g.fillStyle='#7d838a'; g.fillRect(0,0,w,h);
+  for(let i=-8;i<16;i++){ g.strokeStyle= i%2 ? 'rgba(230,234,238,.55)' : 'rgba(40,44,48,.55)'; g.lineWidth=5;
+    g.beginPath(); g.moveTo(i*16,0); g.lineTo(i*16+h,h); g.stroke(); g.beginPath(); g.moveTo(i*16+h,0); g.lineTo(i*16,h); g.stroke(); }}, [40,1]);
+const braidN = normalTex(128,128,(g,w,h)=>{ g.fillStyle='#808080'; g.fillRect(0,0,w,h);
+  for(let i=-8;i<16;i++){ g.strokeStyle='#e0e0e0'; g.lineWidth=4; g.beginPath(); g.moveTo(i*16,0); g.lineTo(i*16+h,h); g.stroke();
+    g.strokeStyle='#202020'; g.beginPath(); g.moveTo(i*16+h,0); g.lineTo(i*16,h); g.stroke(); }}, 1.5, [40,1]);
+const hoseMat = new THREE.MeshPhysicalMaterial({map:braid, normalMap:braidN, metalness:0.9, roughness:0.35});
+scene.add(pipe([[xc+0.11, 0.33, 0],[xc+0.13, 0.42, 0.02],[(xc-0.26)/2, 0.47, 0.05],[-0.32, 0.41, 0.02],[-0.29, 0.38, 0]], 0.008, hoseMat));
+[[xc+0.11, 0.335, 0, 'y'],[-0.288, 0.38, 0, 'x']].forEach(([x,y,z,a])=>scene.add(hexNut(0.011, 0.014, [x,y,z], a)));
+const fillLine = pipe([[-0.29, 0.38, 0],[-0.26, 0.38, 0],[-0.26, zc, 0],[x0 - 0.03, zc, 0]], 0.006, S.charging ? flowMat : M.stainless);
 scene.add(fillLine);
+// compression fittings at the tank and frame connections
+[[x0 - 0.034, zc, 0],[xFrameEarly() - 0.024, zc, 0]].forEach(p=>scene.add(hexNut(0.011, 0.012, p)));
+function xFrameEarly(){ return x0 + Ltank + 0.36; }
+// pipe stanchion + U-bolt clamp on the vertical fill riser
+scene.add(mesh(BOX(0.03, zc - 0.06, 0.03), M.paintFrame, [-0.26, (zc - 0.06)/2 + 0.06, -0.035]));
+scene.add(mesh(new THREE.TorusGeometry(0.008, 0.0018, 8, 24, Math.PI), M.steel, [-0.26, zc*0.6, -0.02], [0, Math.PI/2, Math.PI/2]));
 function ballValve(pos, open, tag){
   const g = new THREE.Group();
   g.add(cyl(0.022, 0.06, M.stainless, [0,0,0], 'x', 32));
   [-1,1].forEach(s=>g.add(hexNut(0.02, 0.012, [s*0.036,0,0])));
   g.add(cyl(0.008, 0.03, M.stainless, [0,0.03,0]));
-  g.add(mesh(new THREE.BoxGeometry(0.09, 0.05, 0.05), M.alu, [0,0.07,0]));
-  [-1,1].forEach(s=>g.add(mesh(new THREE.BoxGeometry(0.01, 0.054, 0.054), M.black, [s*0.05,0.07,0])));
+  g.add(mesh(BOX(0.09, 0.05, 0.05), M.alu, [0,0.07,0]));
+  [-1,1].forEach(s=>g.add(mesh(BOX(0.01, 0.054, 0.054), M.black, [s*0.05,0.07,0])));
   g.add(mesh(new THREE.SphereGeometry(0.014, 24, 12, 0, Math.PI*2, 0, Math.PI/2), open ? M.ledG : M.ledR, [0,0.095,0]));
   g.position.set(...pos); scene.add(shade(g));
   label(`${tag} <b>${open?'OPEN':'CLOSED'}</b>`, [pos[0], pos[1]+0.13, pos[2]+0.06], open?'ok':'bad');
@@ -372,7 +418,7 @@ scene.add(runLine);
 ballValve([xTankEnd + 0.16, zc, 0], S.phase==='FIRE', 'XV-102');
 
 // ------------------------------------------------------------------ thrust frame, load cell, nozzle
-scene.add(mesh(new THREE.BoxGeometry(0.035, zc + 0.12, 0.34), M.paintFrame, [xFrame, (zc + 0.12)/2 + 0.08, 0]));
+scene.add(mesh(BOX(0.035, zc + 0.12, 0.34), M.paintFrame, [xFrame, (zc + 0.12)/2 + 0.08, 0]));
 [-1,1].forEach(s=>{ const gs = new THREE.Shape(); gs.moveTo(0,0); gs.lineTo(0.16,0); gs.lineTo(0,0.22); gs.closePath();
   const gm = mesh(new THREE.ExtrudeGeometry(gs,{depth:0.012,bevelEnabled:false}), M.paintFrame, [xFrame - 0.017, 0.09, s*0.14 - 0.006], [0, Math.PI, 0]); scene.add(gm); });
 const lc = new THREE.Group();
@@ -393,6 +439,61 @@ const nozGeo = new THREE.LatheGeometry(outerPts.concat(innerPts), 64);
 const noz = mesh(nozGeo, M.polished.clone()); noz.material.side = THREE.DoubleSide;
 noz.rotation.z = -Math.PI/2; noz.position.set(xn0, zc, 0); scene.add(noz);
 const xExit = xn0 + nx[nx.length-1], rExit = nr[nr.length-1];
+
+// ------------------------------------------------------------------ markings, data plates, test cell
+function textCanvas(w, h, draw){ const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; }
+// stenciled label wrapped onto the tank (curved patch following the cylinder)
+(function tankDecal(){
+  const len = Math.min(0.75*V.L, 0.5), arc = 0.85*Ro;
+  const tex = textCanvas(1024, 256, (g,w,h)=>{
+    g.clearRect(0,0,w,h);
+    g.fillStyle = V.composite ? 'rgba(245,245,240,1)' : 'rgba(18,22,28,0.95)';
+    g.font = 'bold 60px Arial'; g.fillText('V-101  RUN TANK', 18, 66);
+    g.font = 'bold 31px Arial';
+    g.fillText(`${V.construction}  ·  ${V.composite ? V.liner.toUpperCase()+' LINER / '+V.fiber.split(' /')[0].toUpperCase() : V.material.toUpperCase()}`, 18, 116);
+    g.fillText(`MAWP ${V.mawp.toFixed(0)} BAR @ SF ${V.sf_req.toFixed(1)}   ·   ${V.vol.toFixed(2)} L   ·   ${V.mass.toFixed(2)} KG`, 18, 160);
+    g.fillText(`${D.gas.toUpperCase()} ONLY` + (V.composite ? `   ·   SERVICE ${V.Tmin.toFixed(0)} TO +${V.Tmax.toFixed(0)} °C` : ''), 18, 204);
+    g.fillStyle = '#e8a10c'; g.fillRect(w-150, 24, 128, 128); g.fillStyle = '#111'; g.font = 'bold 110px Arial'; g.fillText('!', w-108, 136);
+    g.fillStyle = '#e8a10c'; g.fillRect(0, 226, w, 22);
+    g.fillStyle = '#111'; g.font = 'bold 18px Arial'; g.fillText('DANGER  ·  HIGH PRESSURE  ·  DANGER  ·  HIGH PRESSURE  ·  DANGER  ·  HIGH PRESSURE  ·  DANGER', 14, 243);
+  });
+  const geo = new THREE.PlaneGeometry(len, arc, 40, 16), pos = geo.attributes.position, R = Ro + 0.0006;
+  for (let i=0;i<pos.count;i++){ const px = pos.getX(i), py = pos.getY(i), phi = py / R + 0.35;
+    pos.setXYZ(i, px, R*Math.sin(phi), R*Math.cos(phi)); }
+  geo.computeVertexNormals();
+  const m = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({map:tex, transparent:true, roughness:0.5, clearcoat:V.composite?1:0, polygonOffset:true, polygonOffsetFactor:-2}));
+  m.position.set(x0 + Ltank/2, zc, 0); tank.parent.add(m); layers.push(m);
+})();
+// stainless nameplate on the compressor crankcase
+(function plate(){
+  const tex = textCanvas(512, 256, (g,w,h)=>{ const gr = g.createLinearGradient(0,0,w,h); gr.addColorStop(0,'#cfd4da'); gr.addColorStop(1,'#9ea5ad');
+    g.fillStyle = gr; g.fillRect(0,0,w,h); g.strokeStyle='#5b6168'; g.lineWidth=6; g.strokeRect(8,8,w-16,h-16);
+    g.fillStyle='#22262b'; g.font='bold 40px Arial'; g.fillText('C-101', 30, 64);
+    g.font='26px Arial'; g.fillText(`${D.comp.stages}-STAGE RECIPROCATING COMPRESSOR`, 30, 110);
+    g.fillText(`MAX DISCHARGE 250 BAR  ·  ${D.comp.intercool ? 'INTERCOOLED' : 'NO INTERCOOLER'}`, 30, 150);
+    g.fillText('MAX DISCHARGE TEMP 450 K', 30, 190); g.fillText('S/N 310-2026-07', 30, 228);
+    [[22,22],[w-22,22],[22,h-22],[w-22,h-22]].forEach(([x,y])=>{ g.fillStyle='#6b7178'; g.beginPath(); g.arc(x,y,7,0,7); g.fill(); }); });
+  scene.add(mesh(new THREE.PlaneGeometry(0.1, 0.05), new THREE.MeshPhysicalMaterial({map:tex, metalness:0.8, roughness:0.35}), [xc + 0.11, 0.165, 0.0705]));
+})();
+// wall sign, LED fixtures and cable tray
+(function cell(){
+  const sign = textCanvas(1024, 384, (g,w,h)=>{ g.fillStyle='#f1c40f'; g.fillRect(0,0,w,h); g.fillStyle='#111'; g.fillRect(0,0,w,96);
+    g.fillStyle='#f1c40f'; g.font='bold 70px Arial'; g.fillText('⚠  DANGER', 40, 72);
+    g.fillStyle='#111'; g.font='bold 50px Arial'; g.fillText('TEST CELL 2 · HIGH-PRESSURE GAS', 40, 180);
+    g.font='40px Arial'; g.fillText('Stay behind the blast wall during charge and fire.', 40, 260); g.fillText('Authorized test personnel only.', 40, 320); });
+  scene.add(mesh(new THREE.PlaneGeometry(0.72, 0.27), new THREE.MeshStandardMaterial({map:sign, roughness:0.6}), [x0 - 0.55, 0.62, -1.03]));
+  for (let k=0;k<3;k++){ const x = -0.6 + k*1.0;
+    scene.add(mesh(BOX(0.5, 0.05, 0.08), M.alu, [x, 1.38, -1.0]));
+    scene.add(mesh(new THREE.PlaneGeometry(0.46, 0.06), new THREE.MeshStandardMaterial({color:0xffffff, emissive:0xfff4e0, emissiveIntensity:3}), [x, 1.354, -0.98], [-Math.PI/2, 0, 0]));
+    const sl = new THREE.SpotLight(0xfff1dc, 2.2, 4, 0.9, 0.7, 1.6); sl.position.set(x, 1.34, -0.95); sl.target.position.set(x + 0.2, 0, 0.3); scene.add(sl, sl.target); }
+  const trayY = 1.15; const tray = new THREE.Group();
+  tray.add(mesh(BOX(4.6, 0.006, 0.12), M.steel, [0, 0, 0])); [-1,1].forEach(s=>tray.add(mesh(BOX(4.6, 0.05, 0.004), M.steel, [0, 0.025, s*0.06])));
+  for (let k=0;k<5;k++) tray.add(cyl(0.008 + 0.002*(k%2), 4.6, [M.black, M.paintMotor, M.black, M.paintYellow, M.black][k], [0, 0.012, -0.045 + k*0.022], 'x', 12));
+  tray.position.set(0.4, trayY, -0.98); scene.add(shade(tray));
+})();
+// anchor bolts on the skid feet
+[[skidX0+0.05,-0.22],[skidX0+0.05,0.22],[skidX0+skidLen-0.05,-0.22],[skidX0+skidLen-0.05,0.22]].forEach(([x,z])=>{ scene.add(hexNut(0.012, 0.01, [x, 0.017, z], 'y')); scene.add(cyl(0.005, 0.03, M.steel, [x, 0.02, z])); });
 
 // ------------------------------------------------------------------ cold-gas plume
 const plume = new THREE.Group(); scene.add(plume);

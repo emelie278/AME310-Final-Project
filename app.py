@@ -31,6 +31,7 @@ import levels as lv
 import telemetry
 import tutor
 import report
+import progression as pg
 from thermo.nozzle import nozzle_performance
 
 st.set_page_config(page_title="Test Stand | Thermodynamic Simulator", layout="wide")
@@ -61,9 +62,51 @@ def embed_html(html, height):
         components.html(html, height=height)
 
 
+_HDR = {}
+
+
 def page_header(title, subtitle):
+    # the level-up banner and objective bar are filled in at the end of the run (see bottom of file),
+    # so they already reflect whatever the user just completed on this page
+    _HDR["banner"] = st.empty()
     st.title(title)
     st.markdown(f'<div class="eng-sub">{subtitle}</div>', unsafe_allow_html=True)
+    _HDR["objectives"] = st.empty()
+
+
+def render_header_slots():
+    if "objectives" not in _HDR:
+        return
+    if st.session_state.get("levelup"):
+        n = st.session_state.pop("levelup")
+        L = lv.LEVEL_BY_N[n]
+        new_pages = [p for p in L.pages if p not in lv.LEVEL_BY_N[n - 1].pages]
+        _HDR["banner"].success(f"**LEVEL UP: you are now Level {n}, {L.title}.** Test-stand access: {L.role}. "
+                               f"Unlocked: {', '.join(new_pages)}.", icon=":material/military_tech:")
+    with _HDR["objectives"].container():
+        objective_bar()
+
+
+def objective_bar():
+    """Next-level objectives, shown on every page so it is always obvious what to do next."""
+    gs = game_state()
+    earned = lv.unlocked_level(gs["progress"])
+    obs = pg.objectives(gs, earned)
+    target = ("Level %d · %s" % (earned + 1, lv.LEVEL_BY_N[earned + 1].title)) if earned < 4 \
+        else "Mission Director certification"
+    with st.container(border=True):
+        c0, c1 = st.columns([3, 1])
+        c0.markdown(f"**NEXT OBJECTIVE → {target}**")
+        c1.markdown(f"<div style='text-align:right'><b>{pg.xp_total(gs):,} XP</b> · Level {earned}</div>",
+                    unsafe_allow_html=True)
+        st.progress(pg.level_progress(gs, earned))
+        for i, (text, done, have, need, page, mkey) in enumerate(obs):
+            a, b = st.columns([5, 1])
+            a.markdown((":material/check_circle: ~~" + text + "~~" if done else ":material/radio_button_unchecked: **" + text + "**")
+                       + f"  ({min(have, need)}/{need})")
+            if not done and st.session_state.page != page:
+                if b.button("Go", key=f"obj_{page}_{i}", icon=":material/arrow_forward:", use_container_width=True):
+                    go(page, mkey)
 
 
 PAGES = ["Overview", "Hardware explorer", "Training", "Free play", "Fault diagnosis", "Mission mode",
@@ -76,8 +119,37 @@ if "mission_log" not in st.session_state:
 if "progress" not in st.session_state:
     st.session_state.progress = {"training": 0, "faults": 0, "missions": 0, "investigations": 0, "copv_passed": False}
     st.session_state.solved = {"training": set(), "faults": set(), "investigations": set()}
+    st.session_state.flags = {}
+    # progress is saved in the page link (?p=...), so a refresh or a bookmark keeps it
+    saved = pg.decode(st.query_params.get("p", "")) if "p" in st.query_params else None
+    if saved:
+        st.session_state.progress = saved["progress"]
+        st.session_state.solved = {**st.session_state.solved, **saved["solved"]}
+        st.session_state.mission_log = saved["mission_log"]
+        st.session_state.flags = saved["flags"]
+        st.session_state.level = max(1, min(saved["level"], lv.unlocked_level(saved["progress"])))
+        st.session_state.engineer = saved["engineer"]
+        st.session_state.max_level_seen = lv.unlocked_level(saved["progress"])
+if "flags" not in st.session_state:
+    st.session_state.flags = {}
 if "level" not in st.session_state:
     st.session_state.level = 1
+
+PAGE_MIN_LEVEL = {pname: min(L.n for L in lv.LEVELS if pname in L.pages) for pname in PAGES}
+
+
+def game_state():
+    return {"solved": st.session_state.solved, "mission_log": st.session_state.mission_log,
+            "flags": st.session_state.flags, "progress": st.session_state.progress,
+            "level": st.session_state.level, "engineer": st.session_state.get("engineer", "")}
+
+
+def go(page, mission=None):
+    """Navigate to a page (used by the objective buttons)."""
+    st.session_state.page = page
+    if mission:
+        st.session_state.mission_sel = next(m.title for m in MISSIONS if m.key == mission)
+    st.rerun()
 
 
 def current_level():
@@ -85,18 +157,24 @@ def current_level():
 
 
 def record(kind, key):
-    """Record a solved item once and update the progress counters."""
+    """Record a solved item once, update counters and promote the engineer when a level is earned."""
     sol = st.session_state.solved.setdefault(kind, set())
     if key not in sol:
         sol.add(key)
-        st.session_state.progress[kind] = len(sol)
-        new = lv.unlocked_level(st.session_state.progress)
-        if new > st.session_state.get("max_level_seen", 1):
-            st.session_state.max_level_seen = new
-            st.toast(f"Level {new} unlocked: {lv.LEVEL_BY_N[new].title}", icon="🔓")
+        if kind in st.session_state.progress:
+            st.session_state.progress[kind] = len(sol)
+        check_level_up()
 
 
-# =============================================================== controls
+def check_level_up():
+    new = lv.unlocked_level(st.session_state.progress)
+    if new > st.session_state.get("max_level_seen", 1):
+        st.session_state.max_level_seen = new
+        st.session_state.level = new
+        st.session_state.levelup = new
+        st.session_state.needs_rerun = True
+
+
 def _heat_label(h):
     for k, v in HEAT_MODELS.items():
         if abs(v - h) < 1e-9:
@@ -460,11 +538,19 @@ def page_home():
     st.subheader(f"You are Level {lvl.n}: {lvl.title} ({lvl.role} access)")
     st.write(lvl.summary)
     cols = st.columns(4)
+    earned = lv.unlocked_level(st.session_state.progress)
     for col, L in zip(cols, lv.LEVELS):
         with col:
             with st.container(border=True):
-                st.markdown(f"**LEVEL {L.n} · {L.title.upper()}**")
+                state = ("CURRENT" if L.n == earned else "COMPLETE") if L.n <= earned else "LOCKED"
+                icon = {"CURRENT": ":material/my_location:", "COMPLETE": ":material/check_circle:",
+                        "LOCKED": ":material/lock:"}[state]
+                st.markdown(f"{icon} **LEVEL {L.n} · {L.title.upper()}**")
+                st.caption(f"{state} · {L.role} access")
+                st.progress(1.0 if L.n < earned else (pg.level_progress(game_state(), L.n) if L.n == earned else 0.0))
                 st.caption(L.summary)
+    st.subheader("Achievements")
+    achievements_grid()
     st.subheader("Modules")
     cols = st.columns(3)
     blurbs = [
@@ -478,13 +564,13 @@ def page_home():
         ("Comparison mode", "Run two cases side by side and compare every property."),
         ("Validation lab", "Check the model against exact solutions and conservation laws."),
     ]
-    for j, (pg, text) in enumerate(blurbs):
+    for j, (pname, text) in enumerate(blurbs):
         with cols[j % 3]:
-            st.markdown(f"**{pg.upper()}**  \n{text}")
-            if pg in lvl.pages and st.button("Open", key=f"open_{j}"):
-                st.session_state.page = pg
+            st.markdown(f"**{pname.upper()}**  \n{text}")
+            if pname in lvl.pages and st.button("Open", key=f"open_{j}"):
+                st.session_state.page = pname
                 st.rerun()
-            elif pg not in lvl.pages:
+            elif pname not in lvl.pages:
                 st.caption("Locked at your level")
 
 
@@ -510,6 +596,7 @@ def page_free_play():
                 f"Higher levels unlock more of the test stand: see *Levels and access*.")
     cfg = build_controls(copy.deepcopy(st.session_state.fp_cfg), "fp", allowed=lvl.controls)
     if st.button("Run simulation", type="primary", key="fp_run"):
+        st.session_state.flags["first_run"] = True
         with st.spinner("Integrating mass and energy equations..."):
             st.session_state.fp_res = simulate(cfg)
             st.session_state.fp_cfg = cfg
@@ -558,7 +645,7 @@ def page_missions():
             st.session_state.progress["missions"] = len(st.session_state.mission_log)
             if m.key == "copv":
                 st.session_state.progress["copv_passed"] = True
-            record("missions_done", m.key)
+            check_level_up()
     if f"mres_{m.key}" in st.session_state:
         res, ev = st.session_state[f"mres_{m.key}"]
         if ev["passed"]:
@@ -814,6 +901,8 @@ def page_training():
                 if val is None:
                     st.session_state[f"tr_msg_{ch.key}"] = "empty"
                 elif abs(val - ch.answer) <= ch.tol * abs(ch.answer):
+                    if st.session_state.get(tries_key, 0) == 0:
+                        st.session_state.flags["first_try"] = True
                     record("training", ch.key)
                     solved = True
                     st.session_state[f"tr_msg_{ch.key}"] = "correct"
@@ -914,15 +1003,19 @@ def page_investigation():
     if st.button("Close investigation", type="primary", key=f"inv_b_{inv.key}"):
         ok_c = cause == inv.causes[inv.correct]
         ok_a = action == inv.actions[inv.correct_action]
-        if ok_c and ok_a and len(just.strip()) >= 40:
-            st.success("Investigation closed. " + inv.explanation)
+        verdict = "closed" if (ok_c and ok_a and len(just.strip()) >= 40) else ("defend" if ok_c and ok_a else "reject")
+        st.session_state[f"inv_v_{inv.key}"] = verdict
+        if verdict == "closed":
             record("investigations", inv.key)
-        elif ok_c and ok_a:
-            st.warning("Root cause and action are right, but a Lead Engineer must defend the decision: write at "
-                       "least a couple of sentences citing the data.")
-        else:
-            st.error("The review board does not accept these findings. Look again at the limit that was crossed "
-                     "first in the telemetry.")
+    verdict = st.session_state.get(f"inv_v_{inv.key}")
+    if verdict == "closed" or inv.key in st.session_state.solved.get("investigations", set()):
+        st.success("Investigation closed. " + inv.explanation)
+    elif verdict == "defend":
+        st.warning("Root cause and action are right, but a Lead Engineer must defend the decision: write at "
+                   "least a couple of sentences citing the data.")
+    elif verdict == "reject":
+        st.error("The review board does not accept these findings. Look again at the limit that was crossed "
+                 "first in the telemetry.")
     st.progress(min(st.session_state.progress["investigations"] / 2, 1.0),
                 text=f"Investigations closed: {st.session_state.progress['investigations']} (2 needed, plus Mission 6)")
 
@@ -952,6 +1045,8 @@ def page_campaign():
         with st.spinner("Simulating one firing and scaling to the campaign..."):
             st.session_state.cp_out = lv.plan_campaign(cfg, n, crew, budget, target, hours, rel_t)
             st.session_state.cp_cfg = cfg
+            if st.session_state.cp_out["passed"]:
+                st.session_state.flags["campaign"] = True
     if "cp_out" in st.session_state:
         out = st.session_state.cp_out
         if out["passed"]:
@@ -990,6 +1085,8 @@ def page_levels():
                 st.markdown("\n".join(f"* {a}" for a in L.access))
                 if L.n < 4:
                     st.caption("To reach the next level: " + L.unlock)
+    st.subheader("Achievements")
+    achievements_grid()
     st.subheader("Your progress")
     st.dataframe(pd.DataFrame([
         {"Item": "Training challenges passed", "Count": p["training"], "Needed for": "Level 2 (3)"},
@@ -1021,6 +1118,26 @@ PAGE_FUNCS = {
     "Comparison mode": page_compare, "Validation lab": page_validation,
     "Theory and assumptions": page_theory, "Levels and access": page_levels,
 }
+def page_locked(page):
+    need = PAGE_MIN_LEVEL[page]
+    page_header(page, f"LOCKED  //  REQUIRES LEVEL {need} · {lv.LEVEL_BY_N[need].title.upper()}")
+    st.info(f"**{page}** opens at Level {need} ({lv.LEVEL_BY_N[need].title}). Complete the objectives above "
+            "to get there, or turn on Instructor mode in the sidebar to review every level.",
+            icon=":material/lock:")
+
+
+def achievements_grid(ncols=4):
+    items = pg.achievements(game_state())
+    got = sum(a[3] for a in items)
+    st.caption(f"{got} of {len(items)} achievements earned")
+    cols = st.columns(ncols)
+    for j, (icon, name, desc, ok) in enumerate(items):
+        with cols[j % ncols]:
+            with st.container(border=True):
+                st.markdown(f":material/{icon}: **{name}**" if ok else f":gray[:material/{icon}: **{name}**]")
+                st.caption(("EARNED · " if ok else "LOCKED · ") + desc)
+
+
 with st.sidebar:
     st.markdown("**TEST STAND // SIMULATOR**")
     st.session_state.engineer = st.text_input("Engineer name", st.session_state.get("engineer", ""),
@@ -1036,18 +1153,34 @@ with st.sidebar:
         "Engineer level", options, index=options.index(st.session_state.level),
         format_func=lambda n: f"Level {n} · {lv.LEVEL_BY_N[n].title}")
     L = current_level()
-    st.caption(f"Test-stand access: **{L.role}**")
-    pages = [p for p in L.pages]
-    if st.session_state.page not in pages:
-        st.session_state.page = pages[0]
-    choice = st.radio("Navigate", pages, index=pages.index(st.session_state.page))
+    gs = game_state()
+    st.markdown(f"Access: **{L.role}**  ·  **{pg.xp_total(gs):,} XP**  ·  "
+                f"{sum(a[3] for a in pg.achievements(gs))}/{len(pg.achievements(gs))} achievements")
+    if st.session_state.page not in PAGES:
+        st.session_state.page = PAGES[0]
+
+    def _nav_label(pname):
+        lvl_needed = PAGE_MIN_LEVEL[pname]
+        return pname if pname in L.pages else f"{pname}  ·  locked (L{lvl_needed})"
+    choice = st.radio("Navigate", PAGES, index=PAGES.index(st.session_state.page), format_func=_nav_label)
     if choice != st.session_state.page:
         st.session_state.page = choice
         st.rerun()
-    if L.n < 4 and not instructor:
-        st.caption(f"Next level: {L.unlock}")
     st.markdown("---")
+    st.caption("Progress is saved in this page's link: bookmark it to continue later.")
     st.caption("C-101 compressor (SSSF) → V-101 run tank (transient) → N-101 C-D nozzle (SSSF)")
     st.caption("AME 310 · Engineering Thermodynamics I")
 
-PAGE_FUNCS[st.session_state.page]()
+if st.session_state.page in current_level().pages:
+    PAGE_FUNCS[st.session_state.page]()
+else:
+    page_locked(st.session_state.page)
+
+if st.session_state.pop("needs_rerun", False):
+    st.rerun()          # a level-up changes the sidebar (level, unlocked pages); redraw it once
+render_header_slots()
+
+# save progress in the URL so a refresh or a bookmark keeps it
+_code = pg.encode(game_state())
+if st.query_params.get("p") != _code:
+    st.query_params["p"] = _code
