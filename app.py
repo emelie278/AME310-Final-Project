@@ -210,10 +210,12 @@ def build_controls(cfg: SimConfig, prefix: str, allowed=None, show_schedule=True
         if pk in st.session_state:
             st.session_state[pk] = float(max(st.session_state[pk], p_lo))
         st.session_state[k("_prev_alt")] = cfg.altitude
-        cfg.P_init = c2.slider("Initial tank pressure [bar]", float(p_lo), 300.0,
-                               float(max(cfg.P_init / 1e5, p_lo)), 1.0,
+        # pass an explicit starting value only on first draw: once the widget has state, a default value
+        # alongside a session-state value would raise Streamlit's "default value but also set via Session State" warning
+        p_kw = {} if pk in st.session_state else {"value": float(max(cfg.P_init / 1e5, p_lo))}
+        cfg.P_init = c2.slider("Initial tank pressure [bar]", float(p_lo), 300.0, step=1.0,
                                key=pk, disabled=lock("P_init"),
-                               help="An empty, open tank sits at the ambient pressure of the test site.") * 1e5
+                               help="An empty, open tank sits at the ambient pressure of the test site.", **p_kw) * 1e5
         cfg.T_init = c3.slider("Initial tank temperature [K]", 250.0, 350.0, float(cfg.T_init), 1.0,
                                key=k("T_init"), disabled=lock("T_init"))
         c2.metric("Ambient pressure", f"{cfg.Pa / 1e3:.2f} kPa")
