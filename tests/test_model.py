@@ -4,6 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import numpy as np
 import validation
 from thermo.simulation import SimConfig, simulate
 
@@ -89,3 +90,29 @@ def test_composite_run_conserves_mass_and_energy():
     r = simulate(c)
     assert r["validation"]["mass_residual_rel"] < 1e-10
     assert r["validation"]["energy_residual_rel"] < 1e-10
+
+
+def test_open_tank_blows_down_to_ambient():
+    """With the main valve open the tank must equilibrate with the surroundings (P -> Pa), at any altitude."""
+    for alt in (0.0, 20_000.0):
+        c = SimConfig(P_init=100e5, compressor_enabled=False, t_fire=0.0, t_end=400.0, altitude=alt)
+        r = simulate(c)
+        assert abs(r["P"][-1] - c.Pa) / c.Pa < 0.01, (alt, r["P"][-1], c.Pa)
+
+
+def test_telemetry_shows_true_tank_state():
+    import telemetry
+    c = SimConfig(P_init=100e5, compressor_enabled=False, t_fire=0.0, t_end=60.0)
+    r = simulate(c)
+    d = telemetry.telemetry_payload(r)
+    ch = {x["tag"]: x["y"] for x in d["ch"]}
+    idx = np.unique(np.linspace(0, len(r["t"]) - 1, min(1600, len(r["t"]))).astype(int))
+    assert np.allclose(np.array(ch["PT-101"]), r["P"][idx] / 1e5, atol=1e-3)     # no noise by default
+    assert np.allclose(np.array(ch["TT-101"]), r["T"][idx], atol=1e-3)
+
+
+def test_plume_geometry():
+    from thermo.nozzle import plume_geometry
+    g = plume_geometry(1.4, 2.94, 6.0 * 101325, 101325)           # strongly underexpanded
+    assert g["r_max"] > 1.3 and g["x_disk"] > 2.0
+    assert plume_geometry(1.4, 2.94, 0.3 * 101325, 101325)["r_max"] < 1.0   # overexpanded: jet contracts

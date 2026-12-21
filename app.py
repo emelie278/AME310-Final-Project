@@ -778,7 +778,7 @@ def page_theory():
   load by equal hoop strain; Type IV polymer liners carry no load. The layered wall is still lumped for
   heat transfer (its heat capacity is the sum over layers); a polymer liner's low conductivity would
   reduce the effective h_inner, so the near-isothermal setting represents an internal heat-exchanger insert.
-* Sensor channels add Gaussian instrument noise to the true state for the telemetry display only.
+* Telemetry channels show the true simulated state (tank P and T, compressor discharge P and delivered T, nozzle exit pressure, ambient pressure). Sensor faults (Level 2) alter the reading only.
 """)
     st.subheader("Numerical methods")
     st.markdown("""

@@ -276,15 +276,24 @@ def _instrument(x, y, tag, value, x_tap, y_tap):
             f'<text x="{x+22}" y="{y+4}" class="val">{value}</text>')
 
 
-def _plume(regime, frac, x0, y0):
+def _rmax(state):
+    from thermo.nozzle import plume_geometry
+    try:
+        return plume_geometry(state["k"], state["Me"], state["Pe"], state["Pa"])["r_max"]
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _plume(regime, frac, x0, y0, rmax=None):
     if regime in ("no_flow",) or frac <= 0.01:
         return ""
     L = 40 + 110 * float(np.clip(frac, 0, 1))
     c = REGIME_COLORS.get(regime, CYAN)
     a = 'stroke-dasharray="6 5"><animate attributeName="stroke-dashoffset" from="22" to="0" dur="0.35s" repeatCount="indefinite"/></path>'
     if regime == "underexpanded":
-        paths = [f'M{x0},{y0-22} C{x0+L*0.35},{y0-52} {x0+L*0.7},{y0-44} {x0+L},{y0-30}',
-                 f'M{x0},{y0+22} C{x0+L*0.35},{y0+52} {x0+L*0.7},{y0+44} {x0+L},{y0+30}']
+        b = 22 * float(np.clip(rmax if rmax else 1.9, 1.0, 3.2))      # widest half-width from the real Pe/Pa (isentropic jet)
+        paths = [f'M{x0},{y0-22} C{x0+L*0.35},{y0-b} {x0+L*0.7},{y0-0.85*b} {x0+L},{y0-0.6*b}',
+                 f'M{x0},{y0+22} C{x0+L*0.35},{y0+b} {x0+L*0.7},{y0+0.85*b} {x0+L},{y0+0.6*b}']
     elif regime == "overexpanded":
         paths = [f'M{x0},{y0-22} C{x0+L*0.3},{y0-10} {x0+L*0.6},{y0-14} {x0+L},{y0-8}',
                  f'M{x0},{y0+22} C{x0+L*0.3},{y0+10} {x0+L*0.6},{y0+14} {x0+L},{y0+8}']
@@ -383,7 +392,7 @@ def system_svg(state: dict, cfg, P_max: float, F_max: float) -> str:
 <path d="M760,128 L790,140 L800,140 L832,114 L832,186 L800,160 L790,160 L760,172 Z" fill="none" stroke="{TEXT}" stroke-width="1.6"/>
 <text x="796" y="210" class="tag" text-anchor="middle">N-101 C-D NOZZLE</text>
 <text x="796" y="224" class="small" text-anchor="middle">Ae/A* {cfg.nozzle.eps:.1f}  d* {cfg.nozzle.d_throat*1e3:.1f} mm</text>
-{_plume(reg, state['thrust'] / max(F_max, 1e-9), 834, 150)}
+{_plume(reg, state['thrust'] / max(F_max, 1e-9), 834, 150, _rmax(state))}
 <rect x="824" y="236" width="164" height="52" fill="{PANEL}" stroke="{GRID}"/>
 <text x="834" y="252" class="tag">LC-101 THRUST</text>
 <text x="834" y="276" class="big" style="font-size:18px">{state['thrust']:.1f} N</text>
@@ -395,4 +404,7 @@ def state_at(res, i):
     keys = ["t", "P", "T", "Tw", "m", "thrust", "SF", "comp_power", "T_discharge", "Isp"]
     s = {k: float(res[k][i]) for k in keys}
     s["phase"], s["regime"] = res["phase"][i], res["regime"][i]
+    # nozzle exit state, so the plume graphics can be drawn from the actual Pe/Pa and Me
+    s["Pe"], s["Me"], s["Pa"] = float(res["Pe"][i]), float(res["Me"][i]), float(res["Pa"][i])
+    s["k"] = float(res["gas"].k)
     return s

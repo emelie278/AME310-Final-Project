@@ -19,6 +19,16 @@ Atmosphere → Multistage compressor (SSSF) → Pressure vessel (transient CV) �
   reports** (`report.py`), and Mission 6 (composite flight tank).
 - Version 1 is preserved on the `v1-backup` branch.
 
+## Version 3 (instructor feedback on physics and telemetry)
+
+- **Open tank reaches ambient**: with the valve open the tank blows down to the local ambient pressure (all altitudes);
+  the charge mission starts from an empty tank at local ambient pressure.
+- **Telemetry shows the true state**: tank P and T are the simulated values (noise is optional and off by default);
+  new channels for compressor discharge pressure, delivered gas temperature, nozzle exit pressure and ambient pressure,
+  plus a nozzle-regime annunciator (underexpanded / ideal / overexpanded / shock / unchoked).
+- **Plume from the real exit state**: `thermo.nozzle.plume_geometry` gives the jet radius and Mach-disk position from Pe/Pa
+  and is used by the 3D scene, the Plotly view and the schematic.
+
 ## Run it
 
 ```bash

@@ -156,7 +156,7 @@ def simulate(cfg: SimConfig) -> SimulationResult:
         ev_reset.terminal, ev_reset.direction = True, -1
         def ev_yield(t, y, *a): return ves.stresses(P_of(y) - Pa)["SF"] - 1.0
         ev_yield.terminal, ev_yield.direction = True, -1
-        def ev_empty(t, y, *a): return P_of(y) - 1.02 * Pa
+        def ev_empty(t, y, *a): return P_of(y) - 1.001 * Pa   # open tank: blow down until it reaches ambient
         ev_empty.terminal, ev_empty.direction = True, -1
         if comp_on:
             evs.append(ev_cutoff)
@@ -197,7 +197,7 @@ def simulate(cfg: SimConfig) -> SimulationResult:
                 break
             if "ev_empty" in names:
                 status = "tank depleted"
-                events_log.append((t, "Tank pressure within 2 % of ambient - firing complete"))
+                events_log.append((t, "Tank pressure has reached ambient (%.2f kPa) - firing complete" % (Pa / 1e3)))
                 break
         if cfg.t_fire is not None and abs(t - cfg.t_fire) < 1e-12:
             events_log.append((t, "Main valve OPEN - firing"))
@@ -211,7 +211,7 @@ def _postprocess(cfg, gas, segments, events_log, status, y0, mw_cw):
     t_total = segments[-1][4] if segments else 0.0
     cols = {k: [] for k in ["t", "m", "T", "P", "Tw", "mdot_in", "mdot_out", "thrust",
                             "Isp", "Me", "Pe", "regime", "comp_power", "T_discharge",
-                            "Q_wall", "SF", "hoop", "phase", "M_in", "M_out", "H_in",
+                            "Q_wall", "SF", "hoop", "phase", "T_delivered", "P_comp_out", "Pa", "M_in", "M_out", "H_in",
                             "H_out", "Q_wall_cum", "Q_amb_cum", "W_comp", "Q_cool", "I_tot", "U"]}
     for sol, comp_on, valve_open, ta, tb in segments:
         n = max(int(cfg.n_points * (tb - ta) / max(t_total, 1e-9)), 300 if valve_open else 25)  # dense output during firing
@@ -234,6 +234,11 @@ def _postprocess(cfg, gas, segments, events_log, status, y0, mw_cw):
             cols["regime"].append(nz["regime"] if nz else "no_flow")
             cols["comp_power"].append(cs["power"] if cs else 0.0)
             cols["T_discharge"].append(cs["T_max_stage"] if cs else np.nan)
+            # what the compressor actually delivers: it discharges AT the tank pressure, and the gas
+            # entering the tank is at the aftercooler outlet temperature (not the last-stage temperature)
+            cols["T_delivered"].append(cs["T_delivered"] if cs else np.nan)
+            cols["P_comp_out"].append(P if cs else np.nan)
+            cols["Pa"].append(Pa)
             cols["Q_wall"].append(ves.h_inner * ves.area_inner * (y[2] - T))
             cols["SF"].append(st["SF"]); cols["hoop"].append(st["hoop"])
             cols["phase"].append("FIRE" if valve_open else ("CHARGE" if comp_on else "HOLD"))

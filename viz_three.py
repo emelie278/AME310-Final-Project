@@ -50,8 +50,20 @@ def scene_payload(cfg, state, P_max=None):
                    F=float(state.get("thrust", 0.0)), frac=float(np.clip(state.get("thrust_frac", 0.0), 0, 1)),
                    regime=state.get("regime", "no_flow"), charging=bool(state.get("comp_power", 0) > 0),
                    power=float(state.get("comp_power", 0.0)) / 1e3,
+                   plume=_plume_geom(state),
                    Pmax=float((P_max or max(state.get("P", 1e5), 1e5)) / 1e5)),
     )
+
+
+def _plume_geom(state):
+    """Free-jet size from the real exit state (Pe, Me, Pa); falls back to a unit plume if unavailable."""
+    from thermo.nozzle import plume_geometry
+    try:
+        g = plume_geometry(float(state["k"]), float(state["Me"]), float(state["Pe"]), float(state["Pa"]))
+        g["pr"] = float(state["Pe"]) / float(state["Pa"])
+        return {k: (None if (isinstance(v, float) and not np.isfinite(v)) else v) for k, v in g.items()}
+    except (KeyError, TypeError, ValueError):
+        return dict(r_max=1.0, x_disk=None, barrel_len=1.0, pr=1.0)
 
 
 def scene_html(cfg, state, height=560, P_max=None, base=CDN):
@@ -512,18 +524,31 @@ const plumeMat = new THREE.ShaderMaterial({
 });
 const ringMat = new THREE.MeshBasicMaterial({color:0xe8f6ff, transparent:true, opacity:0.25, blending:THREE.AdditiveBlending, depthWrite:false});
 if (S.phase === 'FIRE' && S.frac > 0.01){
-  const reg = S.regime, Lp = rExit*(10 + 34*S.frac);
-  const N = 60, pts = [];
-  for (let i=0;i<=N;i++){ const s=i/N; let r;
-    if (reg==='underexpanded') r = rExit*(1 + 1.1*Math.sin(Math.PI*Math.min(s*1.3,1)) + 0.5*s);
-    else if (reg==='overexpanded') r = rExit*(1 - 0.35*Math.sin(Math.PI*Math.min(s*1.5,1)) + 1.3*s);
-    else if (reg==='shock_in_nozzle' || reg==='subsonic') r = rExit*(1 + 2.4*s);
-    else r = rExit*(1 + 0.9*s);
-    pts.push(new THREE.Vector2(r, s*Lp)); }
+  // Plume drawn from the REAL exit state: P.r_max = widest jet radius / r_e (isentropic expansion from Pe to Pa),
+  // P.x_disk = Mach-disk distance / r_e (Ashkenas-Sherman, 0.67 d_e sqrt(Pe/Pa)), P.pr = Pe/Pa.
+  const reg = S.regime, P = S.plume || {r_max:1, x_disk:null, barrel_len:1, pr:1};
+  const under = reg === 'underexpanded' && P.x_disk;
+  const barrel = under ? P.x_disk : (reg === 'overexpanded' ? P.barrel_len : 4);
+  const Lp = rExit * Math.max(barrel*1.7, 8 + 20*S.frac);
+  const N = 90, pts = [];
+  for (let i=0;i<=N;i++){ const s=i/N, x = s*Lp/rExit; let r;
+    if (under){
+      // first barrel: bulges to r_max, closes onto the Mach disk; downstream a slip-line mixing layer spreads slowly
+      if (x <= barrel){ const u = x/barrel; r = 1 + (P.r_max-1)*Math.pow(Math.sin(Math.PI*Math.min(u*0.85,1)), 0.9); }
+      else { const d = x-barrel; r = 0.62*P.r_max + 0.22*d; }
+    } else if (reg==='overexpanded'){
+      const u = Math.min(x/barrel,1); r = 1 + (P.r_max-1)*Math.sin(Math.PI*0.5*Math.min(u*1.6,1)) + (x>barrel? 0.12*(x-barrel):0);
+    } else if (reg==='shock_in_nozzle' || reg==='subsonic') r = 1 + 0.28*x;
+    else r = 1 + 0.09*x;
+    pts.push(new THREE.Vector2(r*rExit, s*Lp)); }
   const pm = new THREE.Mesh(new THREE.LatheGeometry(pts, 64), plumeMat);
   pm.rotation.z = -Math.PI/2; pm.position.set(xExit, zc, 0); plume.add(pm);
-  if (['underexpanded','overexpanded','ideal'].includes(reg)) for (let k=1;k<=4;k++){
-    const xs = k*Lp/5.2, rr = rExit*(0.32 + 0.05*k);
+  if (under){   // Mach disk: a flat normal shock across the core of the jet
+    const rd = rExit*0.62*P.r_max*0.55;
+    const disk = mesh(new THREE.CylinderGeometry(rd, rd, rExit*0.05, 48), ringMat, [xExit + P.x_disk*rExit, zc, 0]);
+    disk.rotation.z = Math.PI/2; disk.castShadow = false; plume.add(disk);
+  } else if (['overexpanded','ideal'].includes(reg)) for (let k=1;k<=3;k++){   // weak shock diamonds
+    const xs = k*Lp/4.4, rr = rExit*(0.3 + 0.04*k);
     const d = mesh(new THREE.SphereGeometry(rr, 24, 12), ringMat, [xExit + xs, zc, 0]); d.scale.set(1.6, 1, 1); d.castShadow = false; plume.add(d); }
 }
 

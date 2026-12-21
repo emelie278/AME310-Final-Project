@@ -19,9 +19,14 @@ CHANNELS = [
     ("TT-102", "Tank wall temperature", "Tw", "K", 1.0, 0.2),
     ("LC-101", "Thrust (load cell)", "thrust", "N", 1.0, 0.6),
     ("FT-102", "Nozzle mass flow", "mdot_out", "g/s", 1e3, 0.5),
-    ("TT-201", "Compressor discharge temperature", "T_discharge", "K", 1.0, 0.6),
+    ("TT-201", "Compressor last-stage discharge T", "T_discharge", "K", 1.0, 0.6),
     ("JT-201", "Compressor shaft power", "comp_power", "kW", 1e-3, 0.01),
     ("SF-101", "Vessel safety factor (computed)", "SF", "-", 1.0, 0.0),
+    # channels 8-11 added in v3: the compressor and nozzle states that were previously only implied
+    ("PT-201", "Compressor discharge pressure (= tank P)", "P_comp_out", "bar", 1e-5, 0.15),
+    ("TT-202", "Gas temperature delivered to tank", "T_delivered", "K", 1.0, 0.6),
+    ("PT-102", "Nozzle exit static pressure Pe", "Pe", "kPa", 1e-3, 0.3),
+    ("PT-001", "Ambient pressure Pa", "Pa", "kPa", 1e-3, 0.0),
 ]
 
 
@@ -31,24 +36,27 @@ def _series(res, key, scale):
     return np.where(np.isfinite(y), y, np.nan)
 
 
-def telemetry_payload(res, sensor_faults=None, max_points=1600, seed=7):
+def telemetry_payload(res, sensor_faults=None, max_points=1600, seed=7, noise=False):
+    """noise=False (default): every channel is the true simulated value, so the console shows the actual tank
+    pressure and temperature. noise=True adds instrument noise for realism."""
     sensor_faults = sensor_faults or {}
     t = np.asarray(res["t"], float)
     idx = np.unique(np.linspace(0, len(t) - 1, min(max_points, len(t))).astype(int))
     rng = np.random.default_rng(seed)
     cfg = res["config"]
     ch = []
+    noise_on = noise
     for tag, desc, key, unit, scale, noise in CHANNELS:
         y = _series(res, key, scale)[idx]
         if key == "SF":
             y = np.minimum(y, 99.0)
         y = y * sensor_faults.get(tag, 1.0)
-        if noise > 0:
+        if noise_on and noise > 0:
             gate = 1.0
             if key in ("thrust", "mdot_out", "comp_power"):
                 gate = (np.abs(y) > 1e-9).astype(float)     # no reading noise when the channel is idle
             y = y + gate * rng.normal(0, noise, len(y))
-        if key in ("T_discharge",):
+        if key in ("T_discharge", "T_delivered", "P_comp_out"):
             on = np.asarray(res["comp_power"])[idx] > 0
             y = np.where(on, y, np.nan)
         lo, hi, lolo, hihi = None, None, None, None
@@ -72,8 +80,8 @@ def telemetry_payload(res, sensor_faults=None, max_points=1600, seed=7):
                 t_fire=cfg.t_fire, status=res["status"])
 
 
-def console_html(res, sensor_faults=None, height=640):
-    data = json.dumps(telemetry_payload(res, sensor_faults))
+def console_html(res, sensor_faults=None, height=640, noise=False):
+    data = json.dumps(telemetry_payload(res, sensor_faults, noise=noise))
     return f"""
 <div id="tm" style="background:#000;color:#e6e9ee;font-family:'IBM Plex Mono',Menlo,Consolas,monospace;font-size:12px">
 <style>
@@ -102,7 +110,7 @@ def console_html(res, sensor_faults=None, height=640):
 <div class="hdr">
  <span class="clk" id="clk">T+ 0.00 s</span>
  <span class="ann" id="a_ch">CHARGE</span><span class="ann" id="a_ho">HOLD</span><span class="ann" id="a_fi">FIRE</span>
- <span class="ann" id="a_mc">MASTER CAUTION</span><span class="ann" id="a_ma">MASTER ALARM</span>
+ <span class="ann" id="a_rg">NO FLOW</span> <span class="ann" id="a_mc">MASTER CAUTION</span><span class="ann" id="a_ma">MASTER ALARM</span>
  <span style="flex:1"></span>
  <button id="bp">&#9654; Play</button><button id="br">&#8634; Restart</button>
  <select id="sp"><option value="1">1x real time</option><option value="5">5x</option><option value="20" selected>20x</option><option value="100">100x</option></select>
@@ -153,6 +161,9 @@ function render(){{
   D.ch.forEach((c,k)=>{{ const v=c.y[i]; const s=state(c,v); if(s==='warn')warn=true; if(s==='alarm')alarm=true;
     document.getElementById('cell'+k).className='cell '+s;
     document.getElementById('v'+k).textContent = (v===null?'---':(c.tag==='SF-101'&&v>=99?'> 99':v.toFixed(c.unit==='-'?2:(Math.abs(v)<10?2:1))))+' '+c.unit; }});
+  const RG={{no_flow:'NO FLOW',subsonic:'UNCHOKED',shock_in_nozzle:'SHOCK IN NOZZLE',overexpanded:'OVEREXPANDED',ideal:'IDEAL EXPANSION',underexpanded:'UNDEREXPANDED'}};
+  document.getElementById('a_rg').textContent=RG[D.regime[i]]||D.regime[i];
+  document.getElementById('a_rg').className='ann'+(D.regime[i]==='no_flow'?'':(D.regime[i]==='underexpanded'||D.regime[i]==='ideal'?' on':' warn'));
   if(D.status==='VESSEL YIELDED' && i===N-1) alarm=true;
   document.getElementById('a_mc').className='ann'+(warn?' warn':'');
   document.getElementById('a_ma').className='ann'+(alarm?' alarm':'');
