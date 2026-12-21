@@ -71,34 +71,6 @@ def optimum_area_ratio(P0, Pa, k):
     return area_ratio(Me, k)
 
 
-def plume_geometry(k, Me, Pe, Pa):
-    """Size of the free jet leaving the nozzle, in units of the exit radius r_e.
-
-    Underexpanded (Pe > Pa): the jet expands until its pressure reaches Pa. Treating the jet
-    boundary as an isentropic expansion of the exit flow, the widest section is
-        (r_max/r_e)^2 = A(M_a)/A(M_e),   P0e = Pe/(Pe/P0)(M_e),  M_a from Pa and P0e.
-    The Mach disk (normal shock closing the first barrel) sits at the Ashkenas-Sherman distance
-        x_disk / d_e = 0.67 sqrt(Pe/Pa)   (empirical, sonic-orifice jets).
-    Overexpanded (Pe < Pa): the jet is compressed to Pa and contracts, same area relation with M_a < M_e.
-    Returns dict(r_max, x_disk, barrel_len) with r_max and lengths in units of r_e (x_disk = nan if no disk).
-    """
-    out = dict(r_max=1.0, x_disk=float("nan"), barrel_len=1.0)
-    if not (np.isfinite(Pe) and Pa > 0 and Me > 1.0):
-        return out
-    P0e = Pe / P_ratio(Me, k)                     # stagnation pressure of the exit stream
-    if P0e <= Pa:
-        return out
-    Ma = np.sqrt(2.0 / (k - 1.0) * ((P0e / Pa) ** ((k - 1.0) / k) - 1.0))
-    Ma = max(Ma, 1.0001)
-    out["r_max"] = float(np.sqrt(area_ratio(Ma, k) / area_ratio(Me, k)))
-    if Pe > Pa:
-        out["x_disk"] = float(0.67 * 2.0 * np.sqrt(Pe / Pa))      # 0.67 d_e sqrt(Pe/Pa), d_e = 2 r_e
-        out["barrel_len"] = out["x_disk"]
-    else:
-        out["barrel_len"] = float(2.0 * out["r_max"] * np.sqrt(abs(Pa / Pe - 1.0)) + 2.0)
-    return out
-
-
 # ---------------------------------------------------------------------------
 # Full nozzle operating point
 # ---------------------------------------------------------------------------

@@ -20,7 +20,7 @@ import streamlit.components.v1 as components
 
 from thermo.gases import GASES
 from thermo.vessel import MATERIALS, HEAT_MODELS, CONSTRUCTIONS, FIBERS, POLYMER_LINERS
-from thermo.simulation import ambient_pressure, SimConfig, simulate
+from thermo.simulation import SimConfig, simulate
 from thermo.nozzle import optimum_area_ratio, REGIMES
 from missions import MISSIONS, MISSION_BY_KEY, evaluate
 import validation
@@ -197,27 +197,13 @@ def build_controls(cfg: SimConfig, prefix: str, allowed=None, show_schedule=True
         c1, c2, c3 = st.columns(3)
         cfg.gas = c1.selectbox("Working gas", list(GASES), index=list(GASES).index(cfg.gas),
                                key=k("gas"), disabled=lock("gas"))
-        # Altitude first: the tank is open to the surroundings, so its pressure can never start below the local
-        # ambient pressure, and a tank that was sitting at ambient follows the ambient pressure when the site changes.
-        prev_alt = st.session_state.get(k("_prev_alt"))
+        cfg.P_init = c2.slider("Initial tank pressure [bar]", 1.0, 300.0, float(cfg.P_init / 1e5), 1.0,
+                               key=k("P_init"), disabled=lock("P_init")) * 1e5
+        cfg.T_init = c3.slider("Initial tank temperature [K]", 250.0, 350.0, float(cfg.T_init), 1.0,
+                               key=k("T_init"), disabled=lock("T_init"))
         cfg.altitude = c1.slider("Test-stand altitude [m]", 0.0, 30000.0, float(cfg.altitude), 500.0,
                                  key=k("altitude"), disabled=lock("altitude"),
                                  help="Sets the ambient (back) pressure with the US Standard Atmosphere.")
-        pk, p_lo = k("P_init"), cfg.Pa / 1e5
-        if prev_alt is not None and prev_alt != cfg.altitude and pk in st.session_state:
-            if abs(st.session_state[pk] * 1e5 - ambient_pressure(prev_alt)) <= 0.03 * ambient_pressure(prev_alt) + 1e3:
-                st.session_state[pk] = p_lo
-        if pk in st.session_state:
-            st.session_state[pk] = float(max(st.session_state[pk], p_lo))
-        st.session_state[k("_prev_alt")] = cfg.altitude
-        # pass an explicit starting value only on first draw: once the widget has state, a default value
-        # alongside a session-state value would raise Streamlit's "default value but also set via Session State" warning
-        p_kw = {} if pk in st.session_state else {"value": float(max(cfg.P_init / 1e5, p_lo))}
-        cfg.P_init = c2.slider("Initial tank pressure [bar]", float(p_lo), 300.0, step=1.0,
-                               key=pk, disabled=lock("P_init"),
-                               help="An empty, open tank sits at the ambient pressure of the test site.", **p_kw) * 1e5
-        cfg.T_init = c3.slider("Initial tank temperature [K]", 250.0, 350.0, float(cfg.T_init), 1.0,
-                               key=k("T_init"), disabled=lock("T_init"))
         c2.metric("Ambient pressure", f"{cfg.Pa / 1e3:.2f} kPa")
         g = GASES[cfg.gas]
         c3.metric("Gas properties", f"k = {g.k:.3f}", f"R = {g.R:.1f} J/kg·K", delta_color="off")
@@ -792,7 +778,7 @@ def page_theory():
   load by equal hoop strain; Type IV polymer liners carry no load. The layered wall is still lumped for
   heat transfer (its heat capacity is the sum over layers); a polymer liner's low conductivity would
   reduce the effective h_inner, so the near-isothermal setting represents an internal heat-exchanger insert.
-* Telemetry channels show the true simulated state (tank P and T, compressor discharge P and delivered T, nozzle exit pressure, ambient pressure). Sensor faults (Level 2) alter the reading only.
+* Sensor channels add Gaussian instrument noise to the true state for the telemetry display only.
 """)
     st.subheader("Numerical methods")
     st.markdown("""

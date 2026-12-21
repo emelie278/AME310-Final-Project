@@ -39,7 +39,7 @@ class Mission:
 # ----------------------------------------------------------------- 1
 def _setup_charge(c: SimConfig):
     c.gas = "Nitrogen (N2)"
-    c.P_init, c.T_init = c.Pa, 293.15      # an open, empty tank sits at the local ambient pressure
+    c.P_init, c.T_init = 101_325.0, 293.15
     c.P_cutoff = 200e5
     c.t_fire, c.t_end = None, 900.0
     c.compressor_enabled = True

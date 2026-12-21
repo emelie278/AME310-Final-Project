@@ -389,23 +389,14 @@ def nozzle_figure(cfg, state, gas, nz=None, height=430):
         fig.add_trace(label((xs_, 0, rs_ * 1.9), "normal shock", color="#ff4d4f", size=10))
     # exhaust plume
     fig.add_traces(_plume_traces(regime, x[-1] * s, r[-1] * s, frac=float(np.clip(state.get("thrust_frac", 0.6), 0, 1)),
-                                 scale=0.14, geom=_state_plume(state)))
+                                 scale=0.14))
     fig.add_trace(label((0, 0, wall.max() * 1.6), f"throat  d* = {noz.d_throat * 1e3:.2f} mm", size=10))
     fig.add_trace(label((x[-1] * s, 0, -wall[-1] * 1.7), f"exit  Ae/A* = {noz.eps:.1f}  Me = {np.nan_to_num(M[-1]):.2f}",
                         color=MUTED, size=10))
     return _scene(fig, height, eye=(0.35, -1.9, 1.1), title=f"N-101 nozzle cutaway // {regime.replace('_', ' ')}")
 
 
-def _state_plume(state):
-    """Free-jet geometry from the real exit state, or None if the state has no nozzle data."""
-    from thermo.nozzle import plume_geometry
-    try:
-        return plume_geometry(float(state["k"]), float(state["Me"]), float(state["Pe"]), float(state["Pa"]))
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
-def _plume_traces(regime, x0, r0, frac, scale=1.0, geom=None):
+def _plume_traces(regime, x0, r0, frac, scale=1.0):
     """Translucent exhaust plume. Shape follows the expansion regime."""
     if regime in ("no_flow",) or frac <= 0.01:
         return []
@@ -413,14 +404,7 @@ def _plume_traces(regime, x0, r0, frac, scale=1.0, geom=None):
            "shock_in_nozzle": "#fca5a5", "subsonic": "#9ca3af"}.get(regime, "#7dd3fc")
     L = r0 * (6 + 22 * frac) * scale
     xs = np.linspace(0, L, 40)
-    if regime == "underexpanded" and geom and geom.get("x_disk") and np.isfinite(geom["x_disk"]):
-        # barrel + Mach disk from the real exit state (see thermo.nozzle.plume_geometry)
-        xd = geom["x_disk"] * r0
-        L = max(L, 1.8 * xd); xs = np.linspace(0, L, 60)
-        u = np.clip(xs / xd, 0, 1)
-        rr = np.where(xs <= xd, r0 * (1 + (geom["r_max"] - 1) * np.sin(np.pi * np.clip(u * 0.85, 0, 1)) ** 0.9),
-                      r0 * (0.85 * (1 + (geom["r_max"] - 1) * np.sin(np.pi * 0.85) ** 0.9)) + 0.22 * (xs - xd))
-    elif regime == "underexpanded":
+    if regime == "underexpanded":
         rr = r0 * (1 + 0.9 * np.sin(np.pi * np.clip(xs / L * 1.4, 0, 1)) + 0.25 * xs / L)
     elif regime == "overexpanded":
         rr = r0 * (1 - 0.35 * np.sin(np.pi * np.clip(xs / L * 1.6, 0, 1)) + 0.6 * xs / L)
@@ -431,14 +415,10 @@ def _plume_traces(regime, x0, r0, frac, scale=1.0, geom=None):
     else:
         rr = r0 * (1 + 0.35 * xs / L)
     fade = np.repeat((1 - xs / L)[:, None], 40, axis=1)
-    n_axial = len(xs)
     out = [revolve(xs + x0, rr, colorscale=[[0, "#000000"], [1, col]], color=lambda X, TH, R: fade,
                    lighting=dict(ambient=1, diffuse=0, specular=0), opacity=0.35, hover=f"exhaust plume ({regime})",
                    n_theta=40)]
-    if regime == "underexpanded" and geom and geom.get("x_disk") and np.isfinite(geom["x_disk"]):
-        xc = x0 + geom["x_disk"] * r0          # Mach disk: one normal-shock ring across the jet core
-        out.append(ring((xc, 0, 0), np.interp(xc - x0, xs, rr) * 0.6, color="#ffffff", width=7))
-    elif regime in ("underexpanded", "overexpanded", "ideal"):
+    if regime in ("underexpanded", "overexpanded", "ideal"):
         for i in range(1, 4):
             xc = x0 + i * L / 4.2
             out.append(ring((xc, 0, 0), np.interp(xc - x0, xs, rr) * 0.45, color=col, width=4))
@@ -548,7 +528,7 @@ def assembly_figure(cfg, state, height=520):
     fig.add_trace(label((xn[-1] + 0.05, 0, zc - 0.07), f"N-101  ε = {noz.eps:.1f}", size=10))
     frac = float(np.clip(state.get("thrust_frac", 0.0), 0, 1))
     if firing:
-        for tr in _plume_traces(state.get("regime", "no_flow"), xn[-1], rn[-1], frac, scale=3.0, geom=_state_plume(state)):
+        for tr in _plume_traces(state.get("regime", "no_flow"), xn[-1], rn[-1], frac, scale=3.0):
             tr.update(z=np.asarray(tr.z) + zc) if tr.type in ("surface", "scatter3d") else None
             fig.add_trace(tr)
     # tank label
