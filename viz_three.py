@@ -535,7 +535,7 @@ if (S.phase === 'FIRE' && S.frac > 0.01){
     if (under){
       // first barrel: bulges to r_max, closes onto the Mach disk; downstream a slip-line mixing layer spreads slowly
       if (x <= barrel){ const u = x/barrel; r = 1 + (P.r_max-1)*Math.pow(Math.sin(Math.PI*Math.min(u*0.85,1)), 0.9); }
-      else { const d = x-barrel; r = 0.62*P.r_max + 0.22*d; }
+      else { const d = x-barrel; r = 0.85*(1 + (P.r_max-1)*Math.pow(Math.sin(Math.PI*0.85), 0.9)) + 0.22*d; }
     } else if (reg==='overexpanded'){
       const u = Math.min(x/barrel,1); r = 1 + (P.r_max-1)*Math.sin(Math.PI*0.5*Math.min(u*1.6,1)) + (x>barrel? 0.12*(x-barrel):0);
     } else if (reg==='shock_in_nozzle' || reg==='subsonic') r = 1 + 0.28*x;
@@ -544,7 +544,7 @@ if (S.phase === 'FIRE' && S.frac > 0.01){
   const pm = new THREE.Mesh(new THREE.LatheGeometry(pts, 64), plumeMat);
   pm.rotation.z = -Math.PI/2; pm.position.set(xExit, zc, 0); plume.add(pm);
   if (under){   // Mach disk: a flat normal shock across the core of the jet
-    const rd = rExit*0.62*P.r_max*0.55;
+    const rd = rExit*(1 + (P.r_max-1)*0.45)*0.6;
     const disk = mesh(new THREE.CylinderGeometry(rd, rd, rExit*0.05, 48), ringMat, [xExit + P.x_disk*rExit, zc, 0]);
     disk.rotation.z = Math.PI/2; disk.castShadow = false; plume.add(disk);
   } else if (['overexpanded','ideal'].includes(reg)) for (let k=1;k<=3;k++){   // weak shock diamonds

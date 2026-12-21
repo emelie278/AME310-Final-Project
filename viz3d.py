@@ -419,7 +419,7 @@ def _plume_traces(regime, x0, r0, frac, scale=1.0, geom=None):
         L = max(L, 1.8 * xd); xs = np.linspace(0, L, 60)
         u = np.clip(xs / xd, 0, 1)
         rr = np.where(xs <= xd, r0 * (1 + (geom["r_max"] - 1) * np.sin(np.pi * np.clip(u * 0.85, 0, 1)) ** 0.9),
-                      r0 * (0.62 * geom["r_max"]) + 0.22 * (xs - xd))
+                      r0 * (0.85 * (1 + (geom["r_max"] - 1) * np.sin(np.pi * 0.85) ** 0.9)) + 0.22 * (xs - xd))
     elif regime == "underexpanded":
         rr = r0 * (1 + 0.9 * np.sin(np.pi * np.clip(xs / L * 1.4, 0, 1)) + 0.25 * xs / L)
     elif regime == "overexpanded":
@@ -435,7 +435,10 @@ def _plume_traces(regime, x0, r0, frac, scale=1.0, geom=None):
     out = [revolve(xs + x0, rr, colorscale=[[0, "#000000"], [1, col]], color=lambda X, TH, R: fade,
                    lighting=dict(ambient=1, diffuse=0, specular=0), opacity=0.35, hover=f"exhaust plume ({regime})",
                    n_theta=40)]
-    if regime in ("underexpanded", "overexpanded", "ideal"):
+    if regime == "underexpanded" and geom and geom.get("x_disk") and np.isfinite(geom["x_disk"]):
+        xc = x0 + geom["x_disk"] * r0          # Mach disk: one normal-shock ring across the jet core
+        out.append(ring((xc, 0, 0), np.interp(xc - x0, xs, rr) * 0.6, color="#ffffff", width=7))
+    elif regime in ("underexpanded", "overexpanded", "ideal"):
         for i in range(1, 4):
             xc = x0 + i * L / 4.2
             out.append(ring((xc, 0, 0), np.interp(xc - x0, xs, rr) * 0.45, color=col, width=4))
